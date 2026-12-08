@@ -8,7 +8,7 @@
  *   - Se `Suporte` estiver marcado (TRUE) em 'Membros': NÃO retorna nomes; retorna apenas
  *     `Tipo`, `Data` e a quantidade de nomes (`quantidade_nomes`).
  *   - Se `Suporte` NÃO estiver marcado: retorna os nomes (`Mulher 1`, `Mulher 2`, `Homem 1`, `Homem 2`).
- * - CRUD completo em 'Pedidos' (`Data`, `Requerente`, `Evento`, `Ocorrência`, `Tamanho`)
+ * - CRUD completo em 'Pedidos' (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`)
  *   e em 'Movimentações' (`Nome`, `Origem`, `Destino`).
  * - NUNCA escreve diretamente na aba 'Escala'.
  */
@@ -19,6 +19,10 @@ const SHEETS_API = {
   MOVIMENTACOES: 'Movimentações',
   MEMBROS: 'Membros'
 };
+
+// A token anterior só pode ser usada para repetir a operação de rotação por
+// alguns minutos caso a resposta da primeira chamada não chegue ao navegador.
+const TOKEN_ROTATION_RETRY_TTL_SECONDS = 300;
 
 function doGet(e) {
   try {
@@ -37,6 +41,7 @@ function doGet(e) {
             '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n>'
           ],
           post: [
+            '{"recurso":"auth","acao":"rotate","token":"<Current Access Token>"}',
             '{"recurso":"pedidos","acao":"create|update|delete","token":"<Access Token>",...}',
             '{"recurso":"movimentacoes","acao":"create|update|delete","token":"<Access Token>",...}'
           ]
@@ -89,6 +94,19 @@ function doPost(e) {
     const recurso = String(body.recurso || '').trim().toLowerCase();
     const acao = String(body.acao || body.action || 'create').trim().toLowerCase();
     const token = extractAccessToken_(e, body);
+
+    // Rotação é sempre POST: nunca execute efeitos colaterais em GET.
+    // A rota resolve repetições da mesma chamada dentro de uma janela curta,
+    // devolvendo o token atual sem rotacioná-lo novamente.
+    if (recurso === 'auth') {
+      if (acao !== 'rotate') {
+        return jsonResponse_({
+          ok: false,
+          error: 'Ação inválida para auth. Use rotate.'
+        }, 400);
+      }
+      return handleRotateAccessToken_(token);
+    }
 
     if (recurso === 'escala') {
       return jsonResponse_({
@@ -243,8 +261,8 @@ function handleCreatePedido_(body, membro) {
     'Data': pedido.Data,
     'Requerente': pedido.Requerente,
     'Evento': pedido.Evento,
-    'Ocorrência': pedido['Ocorrência'],
-    'Ocorrencia': pedido['Ocorrência'],
+    'Recorrência': pedido['Recorrência'],
+    'Recorrencia': pedido['Recorrência'],
     'Tamanho': pedido.Tamanho
   };
 
@@ -280,8 +298,8 @@ function handleUpdatePedido_(body, membro) {
     'Data': pedidoAtualizado.Data,
     'Requerente': pedidoAtualizado.Requerente,
     'Evento': pedidoAtualizado.Evento,
-    'Ocorrência': pedidoAtualizado['Ocorrência'],
-    'Ocorrencia': pedidoAtualizado['Ocorrência'],
+    'Recorrência': pedidoAtualizado['Recorrência'],
+    'Recorrencia': pedidoAtualizado['Recorrência'],
     'Tamanho': pedidoAtualizado.Tamanho
   });
 
@@ -306,12 +324,16 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
   const eventoRaw = source.Evento !== undefined ? source.Evento : (source.evento !== undefined ? source.evento : fb['Evento']);
   const evento = String(eventoRaw || '').trim();
 
-  const ocorrenciaRaw = source['Ocorrência'] !== undefined
-    ? source['Ocorrência']
-    : (source.Ocorrencia !== undefined
-      ? source.Ocorrencia
-      : (source.ocorrencia !== undefined ? source.ocorrencia : fb['Ocorrência']));
-  const ocorrencia = String(ocorrenciaRaw || '').trim();
+  // Recorrência é o nome atual da coluna. Aceite também a forma sem acento,
+  // usada por algumas planilhas/clients, mas não grave mais Ocorrência.
+  const recorrenciaRaw = source['Recorrência'] !== undefined
+    ? source['Recorrência']
+    : (source.Recorrencia !== undefined
+      ? source.Recorrencia
+      : (source.recorrencia !== undefined
+        ? source.recorrencia
+        : (fb['Recorrência'] !== undefined ? fb['Recorrência'] : fb.Recorrencia)));
+  const recorrencia = String(recorrenciaRaw || '').trim();
 
   const tamanhoRaw = source.Tamanho !== undefined
     ? source.Tamanho
@@ -321,7 +343,7 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
   if (!data) throw new Error('Campo "Data" é obrigatório e deve estar em formato válido (YYYY-MM-DD).');
   if (!requerente) throw new Error('Campo "Requerente" é obrigatório.');
   if (!evento) throw new Error('Campo "Evento" é obrigatório.');
-  if (!ocorrencia) throw new Error('Campo "Ocorrência" é obrigatório.');
+  if (!recorrencia) throw new Error('Campo "Recorrência" é obrigatório.');
   if (!Number.isInteger(tamanho) || tamanho <= 0) {
     throw new Error('Campo "Tamanho" deve ser um número inteiro positivo de pessoas.');
   }
@@ -330,7 +352,7 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
     Data: data,
     Requerente: requerente,
     Evento: evento,
-    'Ocorrência': ocorrencia,
+    'Recorrência': recorrencia,
     Tamanho: tamanho
   };
 }
@@ -536,17 +558,192 @@ function authenticateMemberByToken_(token) {
   const cleanToken = String(token || '').trim();
   if (!cleanToken) return null;
 
-  const membros = readSheetAsObjects_(SHEETS_API.MEMBROS);
-  for (let i = 0; i < membros.length; i++) {
-    const m = membros[i];
-    if (isTruthy_(m['Desativado'])) continue;
+  const matches = readSheetWithRowNumbers_(SHEETS_API.MEMBROS)
+    .filter(item => {
+      const membro = item.data;
+      if (isTruthy_(membro['Desativado'])) return false;
+      return String(membro['Access Token'] || '').trim() === cleanToken;
+    });
 
-    const memberToken = String(m['Access Token'] || '').trim();
-    if (memberToken && memberToken === cleanToken) {
-      return m;
-    }
+  // Tokens duplicados tornam a identidade ambígua; falhe fechado.
+  return matches.length === 1 ? matches[0].data : null;
+}
+
+/**
+ * Rotaciona o token atual do membro autenticado.
+ *
+ * A antiga credencial deixa de funcionar imediatamente em todos os recursos,
+ * exceto nesta rota por até cinco minutos. Essa exceção permite repetir um
+ * POST cuja resposta se perdeu: a repetição devolve o token já ativo, sem
+ * gerar outro. Os aliases temporários ficam no cache do script, indexados por
+ * hash; se o cache os remover antes do TTL, o usuário precisará de uma nova
+ * credencial emitida pelo administrador.
+ */
+function handleRotateAccessToken_(presentedToken) {
+  const token = String(presentedToken || '').trim();
+  if (!token) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Access Token inválido ou não informado.'
+    }, 401);
   }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Rotação já está em andamento. Tente novamente.',
+      code: 'TOKEN_ROTATION_BUSY'
+    }, 503);
+  }
+
+  try {
+    const resolution = resolveTokenForRotation_(token);
+    if (!resolution) {
+      return jsonResponse_({
+        ok: false,
+        error: 'Access Token inválido, expirado ou desativado.'
+      }, 401);
+    }
+    if (resolution.ambiguous) {
+      return jsonResponse_({
+        ok: false,
+        error: 'Access Token duplicado na aba Membros; solicite correção ao administrador.',
+        code: 'DUPLICATE_ACCESS_TOKEN'
+      }, 409);
+    }
+
+    // A chamada anterior já gravou um token novo. Repetir com o token antigo
+    // dentro da janela de retry retorna o token atual, sem outra rotação.
+    if (resolution.wasRotated) {
+      return jsonResponse_({
+        ok: true,
+        recurso: 'auth',
+        acao: 'rotate',
+        rotated: false,
+        access_token: resolution.currentToken
+      }, 200);
+    }
+
+    const sheet = getRequiredSheet_(SHEETS_API.MEMBROS);
+    const headers = getSheetHeaders_(sheet);
+    const tokenColumnIndex = headers.indexOf('Access Token');
+    if (tokenColumnIndex < 0) {
+      return jsonResponse_({
+        ok: false,
+        error: 'A coluna "Access Token" não foi encontrada na aba Membros.'
+      }, 500);
+    }
+
+    const newToken = generateUniqueAccessToken_(resolution.membersByToken);
+    sheet.getRange(resolution.row, tokenColumnIndex + 1).setValue(newToken);
+    SpreadsheetApp.flush();
+
+    // Melhor esforço para recuperação de resposta perdida; o token antigo
+    // não autentica pedidos/escala/movimentações durante essa janela.
+    try {
+      CacheService.getScriptCache().put(
+        getTokenRotationCacheKey_(token),
+        newToken,
+        TOKEN_ROTATION_RETRY_TTL_SECONDS
+      );
+    } catch (cacheError) {
+      // A rotação já foi gravada. Ainda devolva o token novo, mesmo se o
+      // cache temporário não estiver disponível.
+    }
+
+    return jsonResponse_({
+      ok: true,
+      recurso: 'auth',
+      acao: 'rotate',
+      rotated: true,
+      access_token: newToken
+    }, 200);
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Não foi possível rotacionar o Access Token.',
+      code: 'TOKEN_ROTATION_FAILED'
+    }, 500);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Resolve o token apresentado para o token atualmente gravado na planilha.
+ * Um token antigo só é aceito aqui, exclusivamente para repetir a rotação.
+ */
+function resolveTokenForRotation_(presentedToken) {
+  const rows = readSheetWithRowNumbers_(SHEETS_API.MEMBROS);
+  const membersByToken = Object.create(null);
+
+  rows.forEach(item => {
+    const member = item.data;
+    if (isTruthy_(member['Desativado'])) return;
+
+    const memberToken = String(member['Access Token'] || '').trim();
+    if (!memberToken) return;
+    if (!membersByToken[memberToken]) membersByToken[memberToken] = [];
+    membersByToken[memberToken].push({
+      row: item.row,
+      member: member
+    });
+  });
+
+  const cache = CacheService.getScriptCache();
+  const visited = Object.create(null);
+  let candidate = presentedToken;
+  let wasRotated = false;
+
+  // Limite a travessia para também proteger contra cache-corruption/ciclos.
+  for (let i = 0; i < 128; i++) {
+    if (visited[candidate]) return null;
+    visited[candidate] = true;
+
+    const matches = membersByToken[candidate];
+    if (matches && matches.length > 1) {
+      return { ambiguous: true };
+    }
+    if (matches && matches.length === 1) {
+      return {
+        row: matches[0].row,
+        currentToken: candidate,
+        membersByToken: membersByToken,
+        wasRotated: wasRotated
+      };
+    }
+
+    const nextToken = cache.get(getTokenRotationCacheKey_(candidate));
+    if (!nextToken) return null;
+    candidate = String(nextToken).trim();
+    wasRotated = true;
+  }
+
   return null;
+}
+
+function generateUniqueAccessToken_(membersByToken) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    // Two UUIDs provide a high-entropy opaque bearer token without Math.random.
+    const token = 'tok_' +
+      Utilities.getUuid().replace(/-/g, '') +
+      Utilities.getUuid().replace(/-/g, '');
+    if (!membersByToken[token]) return token;
+  }
+  throw new Error('Could not generate a unique Access Token.');
+}
+
+function getTokenRotationCacheKey_(token) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(token),
+    Utilities.Charset.UTF_8
+  );
+  const hexDigest = digest
+    .map(byte => ('0' + (byte & 0xff).toString(16)).slice(-2))
+    .join('');
+  return 'token-rotation:' + hexDigest;
 }
 
 function parsePostBody_(e) {

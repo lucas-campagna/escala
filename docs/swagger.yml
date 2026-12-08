@@ -4,8 +4,9 @@ info:
   version: 1.1.0
   description: |
     OpenAPI specification for the Google Apps Script Web App (`api.gs`).
-    - **Ministers / Requesters (Type 1):** Can query (`GET`) and create (`POST`) `pedidos` (`Data`, `Requerente`, `Evento`, `Ocorrência`, `Tamanho`). No access to `escala` or `movimentacoes`.
+    - **Ministers / Requesters (Type 1):** Can query (`GET`) and create (`POST`) `pedidos` (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`). No access to `escala` or `movimentacoes`.
     - **Team Members (Type 2):** Authenticate via `Access Token` from the `Membros` sheet (`token` / `access_token` query parameter, `token` / `access_token` POST body field, or `Authorization: Bearer <token>` header). Can query `escala` and query/create `movimentacoes` (`Nome`, `Origem`, `Destino`).
+    - **Token rotation:** Send `POST` with `recurso: auth`, `acao: rotate`, and the current token. The response includes the replacement token. Repeating the same rotation with the old token for a short retry window returns the current token without rotating again.
     - **Write isolation:** `POST` requests never write directly to the `Escala` sheet.
 
 servers:
@@ -71,7 +72,7 @@ paths:
         - name: token
           in: query
           required: false
-          description: Member `Access Token` (alternative to `Authorization: Bearer` header).
+          description: "Member `Access Token` (alternative to `Authorization: Bearer` header)."
           schema:
             type: string
         - name: access_token
@@ -103,7 +104,7 @@ paths:
                       - Data: "2027-02-15"
                         Requerente: Pr. Paulo Palmeira
                         Evento: Vigília de Oração
-                        Ocorrência: única
+                        Recorrência: única
                         Tamanho: 12
                 escala:
                   value:
@@ -132,9 +133,9 @@ paths:
                         Destino: "2027-01-17"
 
     post:
-      summary: Create a Pedido or Movimentação
+      summary: Create a Pedido or Movimentação, or rotate an Access Token
       description: |
-        Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos` or `movimentacao`/`movimentacoes`).
+        Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos`, `movimentacao`/`movimentacoes`, or `auth`).
         Never modifies the `Escala` sheet directly.
       requestBody:
         required: true
@@ -144,6 +145,7 @@ paths:
               oneOf:
                 - $ref: "#/components/schemas/CreatePedidoRequest"
                 - $ref: "#/components/schemas/CreateMovimentacaoRequest"
+                - $ref: "#/components/schemas/RotateAccessTokenRequest"
               discriminator:
                 propertyName: recurso
                 mapping:
@@ -151,6 +153,7 @@ paths:
                   pedidos: "#/components/schemas/CreatePedidoRequest"
                   movimentacao: "#/components/schemas/CreateMovimentacaoRequest"
                   movimentacoes: "#/components/schemas/CreateMovimentacaoRequest"
+                  auth: "#/components/schemas/RotateAccessTokenRequest"
             examples:
               criarPedido:
                 summary: Create a new event/date request (Type 1)
@@ -159,7 +162,7 @@ paths:
                   Data: "2027-02-15"
                   Requerente: Pr. Paulo Palmeira
                   Evento: Vigília de Oração
-                  Ocorrência: única
+                  Recorrência: única
                   Tamanho: 10
               criarMovimentacao:
                 summary: Create a schedule movement request (Type 2)
@@ -169,15 +172,22 @@ paths:
                   Nome: Cláudia
                   Origem: "2027-01-03"
                   Destino: "2027-01-17"
+              rotacionarToken:
+                summary: Rotate the current member Access Token
+                value:
+                  recurso: auth
+                  acao: rotate
+                  token: "tok_current_access_token"
       responses:
         "200":
-          description: JSON response from Apps Script (`status` in body is `201` on creation, `400`/`401`/`500` on validation or auth error).
+          description: JSON response from Apps Script; inspect the body `status`/`ok` fields for operation results and errors, including rotation conflicts or lock timeouts.
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/CreatePedidoResponse"
                   - $ref: "#/components/schemas/CreateMovimentacaoResponse"
+                  - $ref: "#/components/schemas/RotateAccessTokenResponse"
                   - $ref: "#/components/schemas/ErrorResponse"
 
 components:
@@ -222,7 +232,7 @@ components:
 
     PedidoItem:
       type: object
-      required: [Data, Requerente, Evento, Ocorrência, Tamanho]
+      required: [Data, Requerente, Evento, Recorrência, Tamanho]
       properties:
         Data:
           type: string
@@ -234,7 +244,7 @@ components:
         Evento:
           type: string
           example: Vigília de Oração
-        Ocorrência:
+        Recorrência:
           type: string
           example: única
         Tamanho:
@@ -245,7 +255,7 @@ components:
 
     CreatePedidoRequest:
       type: object
-      required: [recurso, Data, Requerente, Evento, Ocorrência, Tamanho]
+      required: [recurso, Data, Requerente, Evento, Recorrência, Tamanho]
       properties:
         recurso:
           type: string
@@ -261,7 +271,7 @@ components:
         Evento:
           type: string
           example: Vigília de Oração
-        Ocorrência:
+        Recorrência:
           type: string
           example: única
         Tamanho:
@@ -451,6 +461,46 @@ components:
         item:
           $ref: "#/components/schemas/MovimentacaoItem"
 
+    RotateAccessTokenRequest:
+      type: object
+      required: [recurso, acao, token]
+      properties:
+        recurso:
+          type: string
+          enum: [auth]
+          example: auth
+        acao:
+          type: string
+          enum: [rotate]
+          example: rotate
+        token:
+          type: string
+          description: Current member Access Token. The previous token is accepted only for retrying this rotation briefly.
+
+    RotateAccessTokenResponse:
+      type: object
+      required: [status, ok, recurso, acao, rotated, access_token]
+      properties:
+        status:
+          type: integer
+          example: 200
+        ok:
+          type: boolean
+          example: true
+        recurso:
+          type: string
+          example: auth
+        acao:
+          type: string
+          example: rotate
+        rotated:
+          type: boolean
+          description: False when this is a retry and the returned token is already current.
+          example: true
+        access_token:
+          type: string
+          description: Replacement Access Token; store it before making another API request.
+
     ErrorResponse:
       type: object
       required: [status, ok, error]
@@ -464,3 +514,7 @@ components:
         error:
           type: string
           example: "Acesso negado: Access Token inválido ou não informado."
+        code:
+          type: string
+          description: Optional machine-readable error code.
+          example: TOKEN_ROTATION_BUSY
