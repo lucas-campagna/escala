@@ -47,28 +47,28 @@ available to browser JavaScript and is sent to the Apps Script API.
 
 ```mermaid
 sequenceDiagram
-    actor User
-    participant Browser as Browser / GitHub Pages app
+    participant User
+    participant App as GitHub Pages app
     participant API as Apps Script API
-    participant Members as Membros sheet
-    participant LS as localStorage
+    participant Sheets as Google Sheets
+    participant Store as localStorage
 
-    User->>Browser: Open invitation with base64url pair in ?token
-    Note over Browser: The initial query reaches GitHub Pages before app JavaScript runs.
-    Browser->>Browser: Decode deployment ID and initial access token
-    Browser->>Browser: Remove token query with history.replaceState
-    Browser->>LS: Save deployment_id and initial access_token
-    Browser->>API: POST {recurso: auth, acao: rotate, token: current}
-    API->>Members: Validate active member and replace Access Token
-    API-->>Browser: {access_token: replacement, rotated: true}
-    Browser->>LS: Replace access_token; save expiry when provided
-    Browser->>API: GET escala?token=raw_access_token
-    API->>Members: Resolve Suporte for the token
-    API-->>Browser: Schedule response for the user's role
-    Browser->>Browser: Route to support or member view
+    User->>App: Open invite with encoded credentials
+    Note over App: Query reaches GitHub Pages before JavaScript runs
+    App->>App: Decode deployment ID and access token
+    App->>App: Remove invite query from address bar
+    App->>Store: Save deployment ID and access token
+    App->>API: POST auth rotate with current token
+    API->>Sheets: Validate member and replace Access Token
+    API-->>App: Return replacement token and rotation status
+    App->>Store: Save replacement token and expiry
+    App->>API: GET schedule with token in query
+    API->>Sheets: Read member role and schedule
+    API-->>App: Return role-specific schedule
+    App->>App: Show support or member view
 
-    Note over API,Browser: Old token is rejected by normal resources. For up to 5 minutes it can only retry rotation and retrieve the current token.
-    Note over API,Members: A hard 30-minute token TTL is a PRD requirement, not yet enforced by the current API.
+    Note over API,App: Old token can retry rotation for 5 minutes only
+    Note over API,Sheets: The 30-minute TTL is not yet enforced
 ```
 
 The invite value is Base64 encoding, not encryption. Address-bar cleanup does
