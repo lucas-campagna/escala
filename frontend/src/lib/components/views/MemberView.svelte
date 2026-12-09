@@ -16,6 +16,9 @@
   let formErrors = $state<Record<string, string>>({});
   let isSubmitting = $state(false);
   
+  // Floating pill tooltip state
+  let showPillTooltip = $state(false);
+  
   // Derived available origins (member's current assignments)
   let availableOrigens = $derived(() => {
     if (!appStore.membroNome) return [];
@@ -162,6 +165,15 @@
       .filter(s => s.value?.trim().toLowerCase() === appStore.membroNome!.toLowerCase())
       .map(s => s.label);
   }
+  
+  // Computed stats
+  const meusEventos = $derived(appStore.escala.filter(item => getMemberAssignments(item).length > 0).length);
+  
+  // Pill tooltip content
+  const pillItems = $derived([
+    { label: 'Meus eventos', value: meusEventos, icon: Calendar },
+    { label: 'Movimentações pendentes', value: appStore.movimentacoes.length, icon: ArrowRightLeft },
+  ]);
 </script>
 
 <div class="min-h-screen bg-background">
@@ -173,7 +185,7 @@
           <Calendar class="h-5 w-5 text-primary" />
         </div>
         <div>
-          <h1 class="font-bold">Escala IBC</h1>
+          <h1 class="font-bold">Escala</h1>
           <p class="text-xs text-muted-foreground">Visão de Membro</p>
         </div>
       </div>
@@ -194,7 +206,7 @@
   </header>
 
   <!-- Main Content -->
-  <main class="container mx-auto px-4 py-4 space-y-6">
+  <main class="container mx-auto px-4 pb-24 space-y-6">
     <!-- Error Alert -->
     {#if appStore.error}
       <Alert variant="destructive" dismissible onDismiss={() => appStore.error = null}>
@@ -214,39 +226,6 @@
         <span class="sr-only">Carregando...</span>
       </div>
     {:else}
-      <!-- My Assignments Summary -->
-      <div class="grid gap-4 sm:grid-cols-2">
-        <Card className="pt-6">
-          <CardContent className="pt-6">
-            <div class="flex items-center gap-4">
-              <div class="flex h-12 w-12 items-center justify-center rounded-lg bg-primary/10">
-                <Calendar class="h-6 w-6 text-primary" />
-              </div>
-              <div>
-                <p class="text-2xl font-bold">
-                  {appStore.escala.filter(item => getMemberAssignments(item).length > 0).length}
-                </p>
-                <p class="text-sm text-muted-foreground">Eventos onde estou escalado</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        
-        <Card className="pt-6">
-          <CardContent className="pt-6">
-            <div class="flex items-center gap-4">
-              <div class="flex h-12 w-12 items-center justify-center rounded-lg bg-blue-500/10">
-                <ArrowRightLeft class="h-6 w-6 text-blue-600" />
-              </div>
-              <div>
-                <p class="text-2xl font-bold">{appStore.movimentacoes.length}</p>
-                <p class="text-sm text-muted-foreground">Minhas movimentações pendentes</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
       <!-- Schedule List -->
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
@@ -370,6 +349,52 @@
       </Alert>
     {/if}
   </main>
+
+  <!-- Floating Stats Pill -->
+  <div 
+    class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 transition-all duration-200"
+    style="transform: translateX(-50%);"
+  >
+    <div class="relative">
+      <!-- Tooltip -->
+      {#if showPillTooltip}
+        <div 
+          class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 rounded-lg bg-card border shadow-lg p-3 z-50 animate-in fade-in-0 zoom-in-95"
+          role="tooltip"
+        >
+          <div class="space-y-2">
+            {#each pillItems as item}
+              <div class="flex items-center gap-2 text-sm">
+                <item.icon class="h-4 w-4 text-primary" />
+                <div class="flex-1">
+                  <p class="font-medium">{item.label}</p>
+                  <p class="text-2xl font-bold text-primary">{item.value}</p>
+                </div>
+              </div>
+            {/each}
+          </div>
+          <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-card"></div>
+        </div>
+      {/if}
+      
+      <!-- Pill Button -->
+      <button
+        class="flex items-center gap-3 px-4 py-2 rounded-full bg-card border shadow-lg text-sm font-medium transition-all duration-200 hover:shadow-xl hover:scale-[1.02]"
+        onclick={() => showPillTooltip = !showPillTooltip}
+        aria-label="Estatísticas"
+        aria-expanded={showPillTooltip}
+      >
+        <div class="flex items-center gap-1">
+          <Calendar class="h-4 w-4 text-primary" />
+          <span class="font-bold text-primary">{meusEventos}</span>
+        </div>
+        <div class="flex items-center gap-1">
+          <ArrowRightLeft class="h-4 w-4 text-blue-600" />
+          <span class="font-bold text-blue-600">{appStore.movimentacoes.length}</span>
+        </div>
+      </button>
+    </div>
+  </div>
 
   <!-- Movimentação Form Dialog -->
   <Dialog open={showForm} onOpenChange={(v) => showForm = v} onClose={closeForm}>

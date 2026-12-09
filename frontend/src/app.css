@@ -19,17 +19,26 @@
     --border: #e5e4e7;
   }
   
+  /* Force light theme - disable dark mode */
   @media (prefers-color-scheme: dark) {
     :root {
-      --text: #9ca3af;
-      --text-h: #f3f4f6;
-      --bg: #16171d;
-      --border: #2e303a;
+      --text: #6b6375;
+      --text-h: #08060d;
+      --bg: #fff;
+      --border: #e5e4e7;
     }
   }
   
   * {
     box-sizing: border-box;
+  }
+  
+  html, body {
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+    /* Ensure scrolling works properly */
+    -webkit-overflow-scrolling: touch;
   }
   
   body {
@@ -44,6 +53,7 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    min-height: 100vh;
   }
   
   @media (max-width: 1024px) {
@@ -82,5 +92,30 @@
     h2 {
       font-size: 20px;
     }
+  }
+}
+
+/* Ensure dialog backdrop doesn't block scrolling on mobile */
+@layer components {
+  .dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background-color: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(4px);
+  }
+  
+  .dialog-content {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    z-index: 50;
+    width: 100%;
+    max-width: 32rem;
+    transform: translate(-50%, -50%);
+    border-radius: 0.5rem;
+    background-color: white;
+    padding: 1.5rem;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
   }
 }

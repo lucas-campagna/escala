@@ -14,7 +14,7 @@
         <Calendar class="h-8 w-8 text-primary" />
       </div>
       <div>
-        <h1 class="text-3xl font-bold tracking-tight">Escala IBC</h1>
+        <h1 class="text-3xl font-bold tracking-tight">Escala</h1>
         <p class="text-muted-foreground mt-2">
           Gerencie escalas e solicitações de forma simples e segura
         </p>
@@ -110,15 +110,15 @@
           <div class="flex items-center gap-3">
             <Mail class="h-6 w-6 text-green-600 shrink-0" />
             <div class="flex-1">
-              <p class="font-medium text-green-800 dark:text-green-200">
+              <p class="font-medium text-green-800">
                 Precisa de ajuda ou não tem convite?
               </p>
-              <p class="text-sm text-green-700 dark:text-green-300">
+              <p class="text-sm text-green-700">
                 Entre em contato com o administrador:
               </p>
               <a 
                 href={`mailto:${CONTACT_EMAIL}`}
-                class="text-sm underline text-green-700 dark:text-green-300 hover:text-green-900 dark:hover:text-green-100 break-all"
+                class="text-sm underline text-green-700 hover:text-green-900 break-all"
               >
                 {CONTACT_EMAIL}
               </a>
