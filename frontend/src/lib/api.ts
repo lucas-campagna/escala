@@ -17,39 +17,42 @@ import { buildApiUrl } from './credentials';
 /**
  * Generic fetch wrapper that handles Apps Script responses
  * Apps Script returns HTTP 200 even for application errors - must check `ok` and `status` in JSON body
- * 
- * CORS workaround for Google Apps Script Web Apps:
- * - GET requests work with CORS when deployed as "Anyone"
- * - POST requests must use 'text/plain' content-type to avoid preflight
- *   (Apps Script doesn't properly handle CORS preflight for application/json)
+ * GET requests omit Content-Type so they remain CORS-simple. POSTs send JSON
+ * text as text/plain to avoid an application/json OPTIONS preflight, which
+ * Apps Script Web Apps do not handle.
  */
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<ApiResponse<T>> {
   const isPost = options?.method === 'POST';
-  
+  const headers = new Headers(options?.headers);
+  if (isPost) {
+    headers.set('Content-Type', 'text/plain;charset=utf-8');
+  }
+
   const response = await fetch(url, {
     ...options,
-    headers: {
-      // Use text/plain for POST to avoid CORS preflight
-      // Apps Script Web Apps accept text/plain and parse JSON from it
-      'Content-Type': isPost ? 'text/plain;charset=utf-8' : 'application/json',
-      ...options?.headers,
-    },
+    headers,
   });
-  
+
   const text = await response.text();
-  let data;
+  let data: Record<string, unknown>;
   try {
-    data = JSON.parse(text);
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected JSON object');
+    }
+    data = parsed as Record<string, unknown>;
   } catch {
-    // If response isn't JSON, wrap it
-    data = { ok: false, error: 'Resposta inválida do servidor', raw: text };
+    data = { ok: false, error: 'Resposta inválida do servidor' };
   }
-  
+
   // Apps Script returns HTTP 200 for application errors too
   // The actual success/failure is in the JSON body's `ok` field
+  const bodyStatus = Number(data.status);
   return {
     ...data,
-    status: response.status,
+    // Keep the application status from the JSON body; use transport status
+    // only when the server did not return a valid body status.
+    status: Number.isInteger(bodyStatus) ? bodyStatus : response.status,
   } as ApiResponse<T>;
 }
 
@@ -113,7 +116,9 @@ async function postJson<T>(credentials: StoredCredentials, body: Record<string, 
   
   return fetchJson<T>(url, {
     method: 'POST',
-    body: JSON.stringify(body),
+    // Keep credentials in the simple JSON-text body rather than a Bearer
+    // header, which would add a CORS preflight to Apps Script requests.
+    body: JSON.stringify({ ...body, token: credentials.access_token }),
   });
 }
 

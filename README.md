@@ -65,16 +65,19 @@ The site will be available at: `https://lucas-campagna.github.io/escala/`
 To verify direct browser-to-Apps Script connectivity:
 
 1. Deploy the frontend to GitHub Pages
-2. Open the deployed site
+2. Connect the app in that browser using a valid invitation
 3. Open browser DevTools console
 4. Load the smoke test:
    ```javascript
    // Copy and paste the contents of frontend/smoke-test.js
-   // Then run:
-   smokeTest.runAllTests()
+   // Then run (no credentials are printed or rotated):
+   await smokeTest.runAllTests()
    ```
 
-Or include `smoke-test.js` in the build for automated testing.
+If the browser is not connected, pass the deployment ID and access token:
+`await smokeTest.runAllTests('<deployment-id>', '<access-token>')`.
+The POST check intentionally uses an invalid auth action, so it tests readable
+JSON without rotating a token or writing a request.
 
 ## Backend
 

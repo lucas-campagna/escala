@@ -67,6 +67,8 @@ function doGet(e) {
     }
 
     if (recurso === 'pedido' || recurso === 'pedidos') {
+      const requestAccessError = validateRequestAccess_(membro, 'pedidos');
+      if (requestAccessError) return requestAccessError;
       if (acao === 'get' || acao === 'read') {
         return handleGetByRow_(SHEETS_API.PEDIDOS, 'pedidos', params, membro);
       }
@@ -74,6 +76,8 @@ function doGet(e) {
     }
 
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
+      const requestAccessError = validateRequestAccess_(membro, 'movimentacoes');
+      if (requestAccessError) return requestAccessError;
       if (acao === 'get' || acao === 'read') {
         return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, membro);
       }
@@ -134,27 +138,43 @@ function doPost(e) {
     const membroNome = String(membro['Nome'] || '').trim();
 
     if (recurso === 'pedido' || recurso === 'pedidos') {
+      const requestAccessError = validateRequestAccess_(membro, 'pedidos');
+      if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
-        return handleCreatePedido_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleCreatePedido_(body, membroNome);
+        });
       }
       if (acao === 'update' || acao === 'edit') {
-        return handleUpdatePedido_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleUpdatePedido_(body, membroNome);
+        });
       }
       if (acao === 'delete' || acao === 'remove') {
-        return handleDeletePedido_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleDeletePedido_(body, membroNome);
+        });
       }
       throw new Error('Ação inválida para pedidos: ' + acao + '. Use create, update ou delete.');
     }
 
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
+      const requestAccessError = validateRequestAccess_(membro, 'movimentacoes');
+      if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
-        return handleCreateMovimentacao_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleCreateMovimentacao_(body, membroNome);
+        });
       }
       if (acao === 'update' || acao === 'edit') {
-        return handleUpdateMovimentacao_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleUpdateMovimentacao_(body, membroNome);
+        });
       }
       if (acao === 'delete' || acao === 'remove') {
-        return handleDeleteMovimentacao_(body, membroNome);
+        return withRequestMutationLock_(function() {
+          return handleDeleteMovimentacao_(body, membroNome);
+        });
       }
       throw new Error('Ação inválida para movimentacoes: ' + acao + '. Use create, update ou delete.');
     }
@@ -236,13 +256,17 @@ function handleGetEscala_(params, membro) {
 
 function handleListPedidos_(params, membro) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.PEDIDOS);
-  const requerenteFiltro = params.requerente ? String(params.requerente).trim().toLowerCase() : null;
+  const ownerName = normalizeOwnerName_(membro['Nome']);
+  const requerenteFiltro = params.requerente ? normalizeOwnerName_(params.requerente) : null;
   const dataFiltro = params.data ? normalizeDate_(params.data) : null;
 
   const filtered = rows
     .filter(item => {
       const r = item.data;
-      if (requerenteFiltro && String(r['Requerente'] || '').trim().toLowerCase() !== requerenteFiltro) {
+      // The authenticated member is always the owner filter. A client-supplied
+      // requerente may narrow the result but can never widen it.
+      if (normalizeOwnerName_(r['Requerente']) !== ownerName) return false;
+      if (requerenteFiltro && normalizeOwnerName_(r['Requerente']) !== requerenteFiltro) {
         return false;
       }
       if (dataFiltro && normalizeDate_(r['Data']) !== dataFiltro) {
@@ -263,9 +287,11 @@ function handleListPedidos_(params, membro) {
 }
 
 function handleCreatePedido_(body, membroNome) {
-  // Owner is derived from authenticated member - ignore client-supplied Requerente
-  const pedido = validateAndNormalizePedidoPayload_(body, null);
-  pedido.Requerente = membroNome;
+  // Owner is derived from authenticated member - ignore client-supplied Requerente.
+  const pedido = validateAndNormalizePedidoPayload_(
+    Object.assign({}, body, { Requerente: membroNome }),
+    null
+  );
 
   const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
   const headers = getSheetHeaders_(sheet);
@@ -315,7 +341,7 @@ function handleUpdatePedido_(body, membroNome) {
     }, 403);
   }
 
-  const mergedInput = Object.assign({}, existingObj, body);
+  const mergedInput = Object.assign({}, existingObj, body, { Requerente: membroNome });
   const pedidoAtualizado = validateAndNormalizePedidoPayload_(mergedInput, existingObj);
   pedidoAtualizado.Requerente = membroNome; // Ensure owner cannot be changed
 
@@ -423,14 +449,17 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
 
 function handleListMovimentacoes_(params, membro) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES);
-  const nomeFiltro = params.nome ? String(params.nome).trim().toLowerCase() : null;
+  const ownerName = normalizeOwnerName_(membro['Nome']);
+  const nomeFiltro = params.nome ? normalizeOwnerName_(params.nome) : null;
   const origemFiltro = params.origem ? String(params.origem).trim() : null;
   const destinoFiltro = params.destino ? String(params.destino).trim() : null;
 
   const filtered = rows
     .filter(item => {
       const r = item.data;
-      if (nomeFiltro && String(r['Nome'] || '').trim().toLowerCase() !== nomeFiltro) return false;
+      // Always scope the pending queue to the authenticated member.
+      if (normalizeOwnerName_(r['Nome']) !== ownerName) return false;
+      if (nomeFiltro && normalizeOwnerName_(r['Nome']) !== nomeFiltro) return false;
       if (origemFiltro && String(r['Origem'] || '').trim() !== origemFiltro) return false;
       if (destinoFiltro && String(r['Destino'] || '').trim() !== destinoFiltro) return false;
       return true;
@@ -559,10 +588,9 @@ function handleDeleteMovimentacao_(body, membroNome) {
  */
 function validateAndNormalizeMovimentacaoPayload_(source, membroAutenticado, fallback) {
   const fb = fallback || {};
-  const nomeRaw = source.Nome !== undefined
-    ? source.Nome
-    : (source.nome !== undefined ? source.nome : (fb['Nome'] || membroAutenticado));
-  const nome = String(nomeRaw || '').trim();
+  // Never authorize an origin based on a client-supplied name.
+  const nome = String(membroAutenticado || '').trim();
+  if (!nome) throw new Error('Membro autenticado sem Nome válido.');
 
   const origemRaw = source.Origem !== undefined ? source.Origem : (source.origem !== undefined ? source.origem : fb['Origem']);
   const destinoRaw = source.Destino !== undefined ? source.Destino : (source.destino !== undefined ? source.destino : fb['Destino']);
@@ -609,11 +637,10 @@ function parseScheduleRef_(ref) {
   const lastColonIndex = str.lastIndexOf(':');
   if (lastColonIndex <= 0) return null;
 
-  const tipo = str.substring(0, lastColonIndex);
+  const tipo = str.substring(0, lastColonIndex).trim();
   const data = str.substring(lastColonIndex + 1);
 
-  // Validate date format YYYY-MM-DD
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return null;
+  if (!tipo || !isValidISODate_(data)) return null;
 
   return { Tipo: tipo, Data: data };
 }
@@ -622,12 +649,7 @@ function parseScheduleRef_(ref) {
  * Checks if a schedule reference exists in the Escala sheet.
  */
 function scheduleRefExists_(ref) {
-  const rows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
-  return rows.some(item => {
-    const r = item.data;
-    return String(r['Tipo'] || '').trim() === ref.Tipo &&
-           normalizeDate_(r['Data']) === ref.Data;
-  });
+  return getScheduleRowsByRef_(ref).length === 1;
 }
 
 /**
@@ -635,21 +657,29 @@ function scheduleRefExists_(ref) {
  * Checks all four slots (Mulher 1, Mulher 2, Homem 1, Homem 2).
  */
 function validateOrigemOwnership_(ref, membroNome) {
-  const rows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
+  const matchingRows = getScheduleRowsByRef_(ref);
+  if (matchingRows.length !== 1) return false;
+
   const lowerNome = String(membroNome || '').trim().toLowerCase();
+  const r = matchingRows[0].data;
+  const slots = [
+    r['Mulher 1'], r['Mulher 2'],
+    r['Homem 1'], r['Homem 2']
+  ];
+  return slots.some(slot =>
+    String(slot || '').trim().toLowerCase() === lowerNome
+  );
+}
 
-  return rows.some(item => {
+/**
+ * Resolves the canonical composite key. Duplicate Escala keys fail closed;
+ * otherwise a movement cannot identify a unique source/destination row.
+ */
+function getScheduleRowsByRef_(ref) {
+  return readSheetWithRowNumbers_(SHEETS_API.ESCALA).filter(item => {
     const r = item.data;
-    if (String(r['Tipo'] || '').trim() !== ref.Tipo) return false;
-    if (normalizeDate_(r['Data']) !== ref.Data) return false;
-
-    const slots = [
-      r['Mulher 1'], r['Mulher 2'],
-      r['Homem 1'], r['Homem 2']
-    ];
-    return slots.some(slot =>
-      String(slot || '').trim().toLowerCase() === lowerNome
-    );
+    return String(r['Tipo'] || '').trim() === ref.Tipo &&
+      normalizeDate_(r['Data']) === ref.Data;
   });
 }
 
@@ -667,6 +697,19 @@ function handleGetByRow_(sheetName, recursoNome, params, membro) {
   const obj = readSingleRowAsObject_(sheet, rowNum);
   if (!obj) {
     throw new Error('Registro na linha ' + rowNum + ' não encontrado em "' + sheetName + '".');
+  }
+
+  const ownerField = sheetName === SHEETS_API.PEDIDOS
+    ? 'Requerente'
+    : (sheetName === SHEETS_API.MOVIMENTACOES ? 'Nome' : null);
+  if (ownerField && normalizeOwnerName_(obj[ownerField]) !== normalizeOwnerName_(membro['Nome'])) {
+    // Keep the response generic so callers cannot use row lookup to enumerate
+    // another member's pending requests.
+    return jsonResponse_({
+      ok: false,
+      error: 'Registro não encontrado.',
+      code: 'FORBIDDEN_OWNER_MISMATCH'
+    }, 404);
   }
 
   return jsonResponse_({
@@ -915,6 +958,74 @@ function parseRowNumber_(val) {
   return num;
 }
 
+/**
+ * Enforces the role boundary and unique owner-name requirement for request
+ * resources. The current sheet schema uses Membros.Nome as request ownership,
+ * so duplicate active names are ambiguous and fail closed.
+ */
+function validateRequestAccess_(membro, recurso) {
+  const isSupport = isTruthy_(membro['Suporte']);
+  const roleAllowed = recurso === 'pedidos' ? isSupport : !isSupport;
+  if (!roleAllowed) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: recurso indisponível para este perfil.',
+      code: 'ROLE_FORBIDDEN'
+    }, 403);
+  }
+
+  const ownerName = normalizeOwnerName_(membro['Nome']);
+  if (!ownerName) {
+    return jsonResponse_({
+      ok: false,
+      error: 'O membro autenticado não possui um Nome válido.',
+      code: 'MEMBER_NAME_MISSING'
+    }, 409);
+  }
+
+  const matchingNames = readSheetWithRowNumbers_(SHEETS_API.MEMBROS)
+    .filter(item => {
+      const candidate = item.data;
+      return !isTruthy_(candidate['Desativado']) &&
+        normalizeOwnerName_(candidate['Nome']) === ownerName;
+    });
+
+  if (matchingNames.length !== 1) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Nome de membro duplicado ou ambíguo em Membros; solicite correção ao administrador.',
+      code: 'AMBIGUOUS_MEMBER_NAME'
+    }, 409);
+  }
+
+  return null;
+}
+
+function normalizeOwnerName_(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+/**
+ * Serializes row-based request writes so concurrent API mutations cannot
+ * shift a row between its ownership check and update/delete.
+ */
+function withRequestMutationLock_(mutation) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Outra alteração está em andamento. Tente novamente.',
+      code: 'REQUEST_MUTATION_BUSY'
+    }, 503);
+  }
+
+  try {
+    return mutation();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function getRequiredSheet_(sheetName) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(sheetName);
@@ -1008,6 +1119,22 @@ function normalizeDate_(val) {
   return null;
 }
 
+function isValidISODate_(value) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+
+  return date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day;
+}
+
 function isTruthy_(val) {
   if (val === true) return true;
   const s = String(val || '').trim().toLowerCase();
@@ -1016,24 +1143,7 @@ function isTruthy_(val) {
 
 function jsonResponse_(payload, statusCode) {
   const body = Object.assign({ status: statusCode || 200 }, payload);
-  const output = ContentService
+  return ContentService
     .createTextOutput(JSON.stringify(body))
     .setMimeType(ContentService.MimeType.JSON);
-  
-  // Add CORS headers for browser access from GitHub Pages
-  // Note: ContentService doesn't support setHeaders directly, so we use a workaround
-  // by returning the output and letting Apps Script handle the response
-  return output;
-}
-
-/**
- * Handles OPTIONS preflight requests for CORS
- */
-function doOptions(e) {
-  // Apps Script doesn't allow setting headers on ContentService output directly
-  // The CORS headers must be set via the Web App deployment settings
-  // This function exists to handle the OPTIONS request
-  return ContentService
-    .createTextOutput('')
-    .setMimeType(ContentService.MimeType.TEXT);
 }

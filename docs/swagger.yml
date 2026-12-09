@@ -4,8 +4,8 @@ info:
   version: 1.2.0
   description: |
     OpenAPI specification for the Google Apps Script Web App (`api.gs`).
-    - **Ministers / Requesters (Type 1):** Can query (`GET`) and create (`POST`) `pedidos` (`Data`, `Evento`, `Recorrência`, `Tamanho`). `Requerente` is derived from the authenticated member's `Membros.Nome`. No access to `escala` or `movimentacoes`.
-    - **Team Members (Type 2):** Authenticate via `Access Token` from the `Membros` sheet (`token` / `access_token` query parameter, `token` / `access_token` POST body field, or `Authorization: Bearer <token>` header). Can query `escala` and query/create `movimentacoes` (`Origem`, `Destino`). `Nome` is derived from the authenticated member's `Membros.Nome`.
+    - **Support members (`Membros.Suporte = TRUE`):** Can query the redacted `escala` projection and create/list/update/delete their own `pedidos`. `Requerente` is derived from the authenticated member's `Membros.Nome`.
+    - **Schedule members (`Membros.Suporte = FALSE`):** Can query the named `escala` projection and create/list/update/delete their own `movimentacoes`. `Nome` is derived from the authenticated member's `Membros.Nome`.
     - **Composite schedule references:** `Origem` and `Destino` use format `Tipo:YYYY-MM-DD` (e.g., `Culto Dominical Matutino:2027-01-03`).
     - **Token rotation:** Send `POST` with `recurso: auth`, `acao: rotate`, and the current token. The response includes the replacement token. Repeating the same rotation with the old token for a short retry window returns the current token without rotating again.
     - **Write isolation:** `POST` requests never write directly to the `Escala` sheet.
@@ -31,9 +31,10 @@ paths:
       description: |
         Routes based on the `recurso` query parameter:
         - Omit `recurso`: returns available endpoints metadata.
-        - `recurso=pedidos`: returns `Pedidos` rows (optional `requerente` filter).
+        - `recurso=pedidos`: returns only the authenticated support member's `Pedidos` rows (optional `requerente` filter can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
         - `recurso=escala`: requires valid member `Access Token`; returns `Escala` rows (optional `data` and `tipo` filters).
-        - `recurso=movimentacoes`: requires valid member `Access Token`; returns `Movimentações` rows (optional `nome`, `origem`, `destino` filters).
+        - `recurso=movimentacoes`: returns only the authenticated schedule member's `Movimentações` rows (optional filters can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
+        - Duplicate active `Membros.Nome` values fail closed for request resources because the existing sheets use the name as the owner key.
       parameters:
         - name: recurso
           in: query
@@ -45,7 +46,7 @@ paths:
         - name: requerente
           in: query
           required: false
-          description: Filter `pedidos` by requester name (case-insensitive exact match).
+          description: Optional narrowing filter for `pedidos`; cannot expose another owner's rows.
           schema:
             type: string
             example: Pr. João
@@ -67,7 +68,7 @@ paths:
         - name: nome
           in: query
           required: false
-          description: Filter `movimentacoes` by member `Nome` (case-insensitive exact match).
+          description: Optional narrowing filter for `movimentacoes`; cannot expose another owner's rows.
           schema:
             type: string
             example: Cláudia
@@ -85,6 +86,20 @@ paths:
           schema:
             type: string
             example: "Culto Dominical Matutino:2027-01-10"
+        - name: acao
+          in: query
+          required: false
+          description: Use `get` to read one owned request by its current sheet row.
+          schema:
+            type: string
+            enum: [list, get]
+        - name: row
+          in: query
+          required: false
+          description: Current sheet row selector used with `acao=get`; ownership is checked server-side.
+          schema:
+            type: integer
+            minimum: 2
         - name: token
           in: query
           required: false
@@ -154,6 +169,7 @@ paths:
         Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos`, `movimentacao`/`movimentacoes`, or `auth`).
         Never modifies the `Escala` sheet directly.
         Owner identity (`Requerente` for pedidos, `Nome` for movimentacoes) is derived from the authenticated member's `Membros.Nome` — client-supplied values are ignored.
+        For browser calls, send the JSON text with `Content-Type: text/plain;charset=utf-8` to avoid an unsupported CORS preflight; the API parses the request body as JSON.
       requestBody:
         required: true
         content:
@@ -249,6 +265,10 @@ components:
       type: object
       required: [Data, Requerente, Evento, Recorrência, Tamanho]
       properties:
+        row:
+          type: integer
+          description: Current sheet row selector; not a stable identifier.
+          minimum: 2
         Data:
           type: string
           format: date
@@ -276,6 +296,9 @@ components:
           type: string
           enum: [pedido, pedidos]
           example: pedido
+        token:
+          type: string
+          description: Member `Access Token` (can also be sent as `access_token` or a Bearer header).
         Data:
           type: string
           format: date
@@ -362,7 +385,7 @@ components:
 
     EscalaListResponse:
       type: object
-      required: [status, ok, recurso, membro, count, data]
+      required: [status, ok, recurso, membro, suporte, count, data]
       properties:
         status:
           type: integer
@@ -376,6 +399,9 @@ components:
         membro:
           type: string
           example: Cláudia
+        suporte:
+          type: boolean
+          example: false
         count:
           type: integer
           example: 1
@@ -388,6 +414,10 @@ components:
       type: object
       required: [Nome, Origem, Destino]
       properties:
+        row:
+          type: integer
+          description: Current sheet row selector; not a stable identifier.
+          minimum: 2
         Nome:
           type: string
           example: Cláudia
@@ -527,4 +557,12 @@ components:
           type: string
           description: Optional machine-readable error code.
           example: TOKEN_ROTATION_BUSY
-          enum: [TOKEN_ROTATION_BUSY, DUPLICATE_ACCESS_TOKEN, TOKEN_ROTATION_FAILED, FORBIDDEN_OWNER_MISMATCH]
+          enum:
+            - TOKEN_ROTATION_BUSY
+            - DUPLICATE_ACCESS_TOKEN
+            - TOKEN_ROTATION_FAILED
+            - FORBIDDEN_OWNER_MISMATCH
+            - ROLE_FORBIDDEN
+            - MEMBER_NAME_MISSING
+            - AMBIGUOUS_MEMBER_NAME
+            - REQUEST_MUTATION_BUSY

@@ -69,6 +69,7 @@ export interface ApiResponse<T = unknown> {
 
 export interface CreatePedidoRequest {
   recurso: 'pedido' | 'pedidos';
+  token?: string;
   Data: string;
   Requerente: string;
   Evento: string;

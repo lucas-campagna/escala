@@ -160,16 +160,34 @@ export class AppStore {
         const pedidosResponse = await fetchPedidos(this.credentials, { 
           requerente: this.membroNome || undefined 
         });
-        if (pedidosResponse.ok) {
-          this.pedidos = pedidosResponse.data || [];
+        if (!pedidosResponse.ok) {
+          if (isDefinitiveAuthError(pedidosResponse)) {
+            clearCredentials();
+            this.credentials = null;
+            this.role = null;
+            this.membroNome = null;
+            this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
+            return;
+          }
+          throw new Error(pedidosResponse.error || 'Erro ao carregar seus pedidos');
         }
+        this.pedidos = pedidosResponse.data || [];
       } else if (this.role === 'member') {
         const movResponse = await fetchMovimentacoes(this.credentials, { 
           nome: this.membroNome || undefined 
         });
-        if (movResponse.ok) {
-          this.movimentacoes = movResponse.data || [];
+        if (!movResponse.ok) {
+          if (isDefinitiveAuthError(movResponse)) {
+            clearCredentials();
+            this.credentials = null;
+            this.role = null;
+            this.membroNome = null;
+            this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
+            return;
+          }
+          throw new Error(movResponse.error || 'Erro ao carregar suas movimentações');
         }
+        this.movimentacoes = movResponse.data || [];
       }
       
       // AC-3/AC-4: Only rotate AFTER successful data load and UI update
