@@ -34,12 +34,98 @@ import {
   isTransientError,
 } from './api';
 
+const SESSION_VIEW_CACHE_PREFIX = 'escala:view:v1:';
+
+interface SessionViewCache {
+  version: 1;
+  role: UserRole;
+  membroNome: string;
+  escala: EscalaItem[];
+  pedidos: PedidoItem[];
+  movimentacoes: MovimentacaoItem[];
+  savedAt: string;
+}
+
+function hashCredentialPair(credentials: StoredCredentials): string {
+  const value = `${credentials.deployment_id}\u0000${credentials.access_token}`;
+  let first = 2166136261;
+  let second = 0x9e3779b9;
+
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ code, 2246822519);
+  }
+
+  return `${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
+}
+
+function getSessionViewCacheKey(credentials: StoredCredentials): string {
+  return SESSION_VIEW_CACHE_PREFIX + hashCredentialPair(credentials);
+}
+
+function readSessionViewCache(credentials: StoredCredentials): SessionViewCache | null {
+  if (typeof window === 'undefined') return null;
+
+  try {
+    const value = sessionStorage.getItem(getSessionViewCacheKey(credentials));
+    if (!value) return null;
+
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const cache = parsed as Partial<SessionViewCache>;
+    if (
+      cache.version !== 1 ||
+      (cache.role !== 'support' && cache.role !== 'member') ||
+      typeof cache.membroNome !== 'string' ||
+      !Array.isArray(cache.escala) ||
+      !Array.isArray(cache.pedidos) ||
+      !Array.isArray(cache.movimentacoes)
+    ) {
+      return null;
+    }
+
+    return cache as SessionViewCache;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionViewCache(credentials: StoredCredentials, cache: Omit<SessionViewCache, 'savedAt'>): void {
+  if (typeof window === 'undefined') return;
+
+  try {
+    sessionStorage.setItem(
+      getSessionViewCacheKey(credentials),
+      JSON.stringify({ ...cache, savedAt: new Date().toISOString() }),
+    );
+  } catch {
+    // Session storage is a convenience cache. Keep the in-memory view if
+    // storage is unavailable or full.
+  }
+}
+
+function clearSessionViewCaches(): void {
+  if (typeof window === 'undefined') return;
+
+  try {
+    for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith(SESSION_VIEW_CACHE_PREFIX)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Logout should still clear the in-memory and localStorage credentials.
+  }
+}
+
 export class AppStore {
   // State
   credentials = $state<StoredCredentials | null>(null);
   role = $state<UserRole | null>(null);
   membroNome = $state<string | null>(null);
   isLoading = $state<boolean>(false);
+  isSyncing = $state<boolean>(false);
   error = $state<string | null>(null);
   
   // Data
@@ -69,10 +155,38 @@ export class AppStore {
   get canRotate(): boolean {
     return this.isAuthenticated && this.credentials !== null && isRotationDue(this.credentials);
   }
+
+  private saveCurrentViewCache(): void {
+    if (!this.credentials || !this.role || !this.membroNome) return;
+
+    writeSessionViewCache(this.credentials, {
+      version: 1,
+      role: this.role,
+      membroNome: this.membroNome,
+      escala: this.escala,
+      pedidos: this.pedidos,
+      movimentacoes: this.movimentacoes,
+    });
+  }
+
+  private beginDataAction(): void {
+    if (this.role) {
+      this.isLoading = false;
+      this.isSyncing = true;
+    } else {
+      this.isLoading = true;
+    }
+  }
+
+  private endDataAction(): void {
+    this.isLoading = false;
+    this.isSyncing = false;
+  }
   
   // Initialize app - check for invitation or saved credentials
   async initialize(): Promise<void> {
-    this.isLoading = true;
+    this.beginDataAction();
+    this.isSyncing = false;
     this.error = null;
     
     try {
@@ -96,6 +210,7 @@ export class AppStore {
             // Invalid invitation token
             this.error = 'Link de convite inválido. Solicite um novo convite ao administrador.';
             clearCredentials();
+            clearSessionViewCaches();
             this.isLoading = false;
             return;
           }
@@ -112,13 +227,23 @@ export class AppStore {
       
       // If we have credentials, load data
       if (this.credentials) {
+        const cachedView = readSessionViewCache(this.credentials);
+        if (cachedView) {
+          this.role = cachedView.role;
+          this.membroNome = cachedView.membroNome;
+          this.escala = cachedView.escala;
+          this.pedidos = cachedView.pedidos;
+          this.movimentacoes = cachedView.movimentacoes;
+          // Render the last session immediately, then refresh it in the background.
+          this.isLoading = false;
+        }
         await this.loadDataAndRotate();
       }
     } catch (err) {
       console.error('Initialization error:', err);
       this.handleError(err);
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
@@ -127,8 +252,15 @@ export class AppStore {
   // AC-4: 30-minute rotation cadence
   async loadDataAndRotate(): Promise<void> {
     if (!this.credentials) return;
-    
-    this.isLoading = true;
+
+    const hasViewToKeepVisible = this.role !== null;
+    if (hasViewToKeepVisible) {
+      this.isLoading = false;
+      this.isSyncing = true;
+    } else {
+      this.isLoading = true;
+      this.isSyncing = false;
+    }
     this.error = null;
     
     try {
@@ -139,9 +271,13 @@ export class AppStore {
         if (isDefinitiveAuthError(escalaResponse)) {
           // Definitive auth failure - clear credentials
           clearCredentials();
+          clearSessionViewCaches();
           this.credentials = null;
           this.role = null;
           this.membroNome = null;
+          this.escala = [];
+          this.pedidos = [];
+          this.movimentacoes = [];
           this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
           return;
         } else {
@@ -163,9 +299,13 @@ export class AppStore {
         if (!pedidosResponse.ok) {
           if (isDefinitiveAuthError(pedidosResponse)) {
             clearCredentials();
+            clearSessionViewCaches();
             this.credentials = null;
             this.role = null;
             this.membroNome = null;
+            this.escala = [];
+            this.pedidos = [];
+            this.movimentacoes = [];
             this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
             return;
           }
@@ -179,9 +319,13 @@ export class AppStore {
         if (!movResponse.ok) {
           if (isDefinitiveAuthError(movResponse)) {
             clearCredentials();
+            clearSessionViewCaches();
             this.credentials = null;
             this.role = null;
             this.membroNome = null;
+            this.escala = [];
+            this.pedidos = [];
+            this.movimentacoes = [];
             this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
             return;
           }
@@ -189,6 +333,8 @@ export class AppStore {
         }
         this.movimentacoes = movResponse.data || [];
       }
+
+      this.saveCurrentViewCache();
       
       // AC-3/AC-4: Only rotate AFTER successful data load and UI update
       // The UI will update reactively, then we check rotation
@@ -200,6 +346,7 @@ export class AppStore {
       this.handleError(err);
     } finally {
       this.isLoading = false;
+      this.isSyncing = false;
     }
   }
   
@@ -215,6 +362,7 @@ export class AppStore {
         // Save new token
         this.credentials = updateTokenAfterRotation(this.credentials, rotationResponse.access_token);
         saveCredentials(this.credentials);
+        this.saveCurrentViewCache();
       } else if (!rotationResponse.ok) {
         // Rotation failed - check if it's a retry case
         if (rotationResponse.code === 'TOKEN_ROTATION_BUSY' || rotationResponse.rotated === false) {
@@ -223,6 +371,7 @@ export class AppStore {
           if (rotationResponse.access_token) {
             this.credentials = updateTokenAfterRotation(this.credentials, rotationResponse.access_token);
             saveCredentials(this.credentials);
+            this.saveCurrentViewCache();
           }
         } else {
           console.warn('Token rotation failed:', rotationResponse.error);
@@ -243,10 +392,13 @@ export class AppStore {
   
   // Disconnect/clear session
   disconnect(): void {
+    clearSessionViewCaches();
     clearCredentials();
     this.credentials = null;
     this.role = null;
     this.membroNome = null;
+    this.isLoading = false;
+    this.isSyncing = false;
     this.escala = [];
     this.pedidos = [];
     this.movimentacoes = [];
@@ -269,7 +421,7 @@ export class AppStore {
   async createPedido(pedido: Omit<PedidoItem, 'row'>): Promise<boolean> {
     if (!this.credentials || !this.membroNome) return false;
     
-    this.isLoading = true;
+    this.beginDataAction();
     try {
       const result = await apiCreatePedido(this.credentials, {
         Data: pedido.Data,
@@ -291,14 +443,14 @@ export class AppStore {
       this.handleError(err);
       return false;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
   async updatePedido(row: number, pedido: Partial<PedidoItem>): Promise<boolean> {
     if (!this.credentials) return false;
     
-    this.isLoading = true;
+    this.beginDataAction();
     try {
       const result = await apiUpdatePedido(this.credentials, row, pedido);
       
@@ -314,14 +466,14 @@ export class AppStore {
       this.handleError(err);
       return false;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
   async deletePedido(row: number): Promise<boolean> {
     if (!this.credentials) return false;
     
-    this.isLoading = true;
+    this.beginDataAction();
     try {
       const result = await apiDeletePedido(this.credentials, row);
       
@@ -336,41 +488,74 @@ export class AppStore {
       this.handleError(err);
       return false;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
   // Movimentação actions (member only)
   async createMovimentacao(mov: Omit<MovimentacaoItem, 'row' | 'Nome'>): Promise<boolean> {
-    if (!this.credentials || !this.membroNome) return false;
-    
-    this.isLoading = true;
+    return (await this.createMovimentacoes([mov])) === 1;
+  }
+
+  /**
+   * Create multiple destinations for the same schedule origin, then refresh once.
+   * Returns the number that the API confirmed so the UI can safely retry any remainder.
+   */
+  async createMovimentacoes(
+    movements: Array<Omit<MovimentacaoItem, 'row' | 'Nome'>>,
+  ): Promise<number> {
+    if (!this.credentials || !this.membroNome || movements.length === 0) return 0;
+
+    this.beginDataAction();
+    this.error = null;
+    let created = 0;
+    let attemptedWrite = false;
+    let failureMessage = '';
+
     try {
-      const result = await apiCreateMovimentacao(this.credentials, {
-        Origem: mov.Origem,
-        Destino: mov.Destino,
-      });
-      
-      if (result.ok) {
-        await this.loadDataAndRotate();
-        this.showMovimentacaoForm = false;
-        return true;
-      } else {
-        this.error = result.error || 'Erro ao criar movimentação';
-        return false;
+      for (const movement of movements) {
+        const alreadyPending = this.movimentacoes.some(
+          (existing) =>
+            existing.Origem === movement.Origem && existing.Destino === movement.Destino,
+        );
+        if (alreadyPending) {
+          created += 1;
+          continue;
+        }
+
+        attemptedWrite = true;
+        const result = await apiCreateMovimentacao(this.credentials, {
+          Origem: movement.Origem,
+          Destino: movement.Destino,
+        });
+
+        if (!result.ok) {
+          failureMessage = result.error || 'Erro ao criar movimentação';
+          break;
+        }
+        created += 1;
       }
+
+      // Re-read after every attempted write, including a failed/uncertain
+      // response, so retries can detect requests that were actually recorded.
+      if (attemptedWrite) await this.loadDataAndRotate();
+      if (failureMessage) this.error = failureMessage;
+      return created;
     } catch (err) {
       this.handleError(err);
-      return false;
+      failureMessage = this.error || 'Erro ao criar movimentação';
+      if (attemptedWrite) await this.loadDataAndRotate();
+      this.error = failureMessage;
+      return created;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
   async updateMovimentacao(row: number, mov: Partial<MovimentacaoItem>): Promise<boolean> {
     if (!this.credentials) return false;
     
-    this.isLoading = true;
+    this.beginDataAction();
     try {
       const result = await apiUpdateMovimentacao(this.credentials, row, mov);
       
@@ -386,29 +571,55 @@ export class AppStore {
       this.handleError(err);
       return false;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
   
   async deleteMovimentacao(row: number): Promise<boolean> {
-    if (!this.credentials) return false;
-    
-    this.isLoading = true;
+    return (await this.deleteMovimentacoes([row])) === 1;
+  }
+
+  /**
+   * Delete rows in descending sheet order so earlier removals do not shift the
+   * remaining row selectors. Refresh once after the batch.
+   */
+  async deleteMovimentacoes(rows: number[]): Promise<number> {
+    if (!this.credentials || rows.length === 0) return 0;
+
+    const orderedRows = Array.from(new Set(rows)).sort((a, b) => b - a);
+    if (orderedRows.some((row) => !Number.isInteger(row) || row < 2)) {
+      this.error = 'Não foi possível identificar as solicitações para cancelar.';
+      return 0;
+    }
+
+    this.beginDataAction();
+    this.error = null;
+    let deleted = 0;
+    let attemptedDelete = false;
+    let failureMessage = '';
+
     try {
-      const result = await apiDeleteMovimentacao(this.credentials, row);
-      
-      if (result.ok) {
-        await this.loadDataAndRotate();
-        return true;
-      } else {
-        this.error = result.error || 'Erro ao excluir movimentação';
-        return false;
+      for (const row of orderedRows) {
+        attemptedDelete = true;
+        const result = await apiDeleteMovimentacao(this.credentials, row);
+        if (!result.ok) {
+          failureMessage = result.error || 'Erro ao excluir movimentação';
+          break;
+        }
+        deleted += 1;
       }
+
+      if (attemptedDelete) await this.loadDataAndRotate();
+      if (failureMessage) this.error = failureMessage;
+      return deleted;
     } catch (err) {
       this.handleError(err);
-      return false;
+      failureMessage = this.error || 'Erro ao excluir movimentação';
+      if (attemptedDelete) await this.loadDataAndRotate();
+      this.error = failureMessage;
+      return deleted;
     } finally {
-      this.isLoading = false;
+      this.endDataAction();
     }
   }
 }
