@@ -15,17 +15,6 @@
  * - Ownership: só o dono (Membros.Nome) pode editar/excluir seus próprios Pedidos/Movimentações.
  */
 
-const SHEETS_API = {
-  ESCALA: 'Escala',
-  PEDIDOS: 'Pedidos',
-  MOVIMENTACOES: 'Movimentações',
-  MEMBROS: 'Membros'
-};
-
-// A token anterior só pode ser usada para repetir a operação de rotação por
-// alguns minutos caso a resposta da primeira chamada não chegue ao navegador.
-const TOKEN_ROTATION_RETRY_TTL_SECONDS = 300;
-
 /**
  * Entry point for GET requests.
  */
@@ -1109,7 +1098,14 @@ function writeObjectToRow_(sheet, rowNum, rowMap) {
 function normalizeDate_(val) {
   if (!val) return null;
   if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
-    return Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    // A date-only cell belongs to the spreadsheet's calendar, not necessarily
+    // the Apps Script project's timezone. Formatting in the script timezone
+    // can shift midnight cells to the previous day.
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const timezone = spreadsheet && spreadsheet.getSpreadsheetTimeZone
+      ? spreadsheet.getSpreadsheetTimeZone()
+      : Session.getScriptTimeZone();
+    return Utilities.formatDate(val, timezone, 'yyyy-MM-dd');
   }
   const str = String(val).trim();
   const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);

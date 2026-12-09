@@ -240,6 +240,10 @@ The current sheet headers are:
 `Recorrencia` (without the accent) as an input/header alias. `Ocorrência` is no
 longer the `Pedidos` field; it remains a column in `Eventos Padrões`.
 
+For `Eventos Padrões.Ocorrência`, `semanal=N` means every weekday numbered
+Sunday-first (`1` = Sunday through `7` = Saturday). Therefore
+`semanal=4` generates every Wednesday, not only the fourth week of each month.
+
 `quantidade_nomes` is the number of populated schedule slots. It is different
 from `Tamanho`, which is the requested event size.
 

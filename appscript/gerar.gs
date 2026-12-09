@@ -1,10 +1,10 @@
 function gerarEscalaAnual(ano) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const escalaSheet = getOrCreateSheet_(ss, SHEETS_GERAR.ESCALA, [
+  const escalaSheet = getOrCreateSheet_(ss, SHEETS_API.ESCALA, [
     'Tipo', 'Data', 'Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'
   ]);
-  const membrosSheet = ss.getSheetByName(SHEETS_GERAR.MEMBROS);
-  const eventosSheet = ss.getSheetByName(SHEETS_GERAR.EVENTOS_PADROES);
+  const membrosSheet = ss.getSheetByName(SHEETS_API.MEMBROS);
+  const eventosSheet = ss.getSheetByName(SHEETS_API.EVENTOS_PADROES);
 
   if (!membrosSheet || !eventosSheet) {
     throw new Error('Abas "Membros" e "Eventos Padrões" são obrigatórias.');
@@ -233,18 +233,40 @@ function readEventosPadroes_(sheet) {
 
 function buildDatasEventosAno_(ano, padroes) {
   const eventos = [];
-  const start = new Date(ano, 0, 1);
-  const end = new Date(ano, 11, 31);
-  const tz = Session.getScriptTimeZone();
+  const year = Number(ano);
+  const startUtc = Date.UTC(year, 0, 1);
+  const endUtc = Date.UTC(year + 1, 0, 1);
 
-  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-    const dayOfWeek = d.getDay(); // 0 = Domingo, 3 = Quarta-feira
-    const dateStr = Utilities.formatDate(d, tz, 'yyyy-MM-dd');
+  // Build date-only values in UTC so script/spreadsheet timezone differences
+  // cannot move a generated event to the previous or next calendar day.
+  for (let timestamp = startUtc; timestamp < endUtc; timestamp += 86400000) {
+    const date = new Date(timestamp);
+    const dayOfWeek = date.getUTCDay(); // 0 = Sunday, 3 = Wednesday
+    const dateStr = formatDateKeyISO_(date);
 
     padroes.forEach(p => {
       const nome = String(p.Nome || '').trim();
       const ocorrencia = String(p['Ocorrência'] || p.Ocorrencia || '').trim().toLowerCase();
+      const weeklyMatch = ocorrencia.match(/semanal=(\d+)/);
 
+      if (weeklyMatch) {
+        // The sheet uses 1=Sunday, 2=Monday, ..., 4=Wednesday, ..., 7=Saturday.
+        // This is a day-of-week value, not the ordinal week of the month.
+        const targetWeekday = Number(weeklyMatch[1]);
+        if (targetWeekday < 1 || targetWeekday > 7 || dayOfWeek !== targetWeekday - 1) {
+          return;
+        }
+
+        eventos.push({
+          Tipo: nome,
+          Data: dateStr,
+          Mulheres: p.Mulheres,
+          Homens: p.Homens
+        });
+        return;
+      }
+
+      // Preserve the defaults for patterns that don't specify a weekday.
       if (dayOfWeek === 0 && nome.toLowerCase().includes('dominical')) {
         eventos.push({
           Tipo: nome,
@@ -253,23 +275,25 @@ function buildDatasEventosAno_(ano, padroes) {
           Homens: p.Homens
         });
       } else if (dayOfWeek === 3 && nome.toLowerCase().includes('quarta')) {
-        const weekOfMonth = Math.ceil(d.getDate() / 7);
-        const matchSemana = ocorrencia.match(/semanal=(\d+)/);
-        const targetWeek = matchSemana ? Number(matchSemana[1]) : null;
-        if (!targetWeek || weekOfMonth === targetWeek) {
-          eventos.push({
-            Tipo: nome,
-            Data: dateStr,
-            Mulheres: p.Mulheres,
-            Homens: p.Homens
-          });
-        }
+        eventos.push({
+          Tipo: nome,
+          Data: dateStr,
+          Mulheres: p.Mulheres,
+          Homens: p.Homens
+        });
       }
     });
   }
 
   eventos.sort((a, b) => a.Data.localeCompare(b.Data));
   return eventos;
+}
+
+function formatDateKeyISO_(date) {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return year + '-' + month + '-' + day;
 }
 
 function getOrCreateSheet_(ss, name, headers) {
