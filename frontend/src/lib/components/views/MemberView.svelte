@@ -1,185 +1,434 @@
 <script lang="ts">
-  import { Calendar, Plus, Edit, Trash2, ArrowRightLeft, AlertCircle, CheckCircle, XCircle, Loader2, LogOut, User, Mail, ChevronDown, ChevronUp } from 'lucide-svelte';
-  import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, Button, Input, Label, Select, Badge, Alert, Separator, Dialog } from '../ui';
+  import {
+    AlertCircle,
+    ArrowRightLeft,
+    Calendar,
+    ChevronLeft,
+    ChevronRight,
+    Loader2,
+    LogOut,
+    User,
+    X,
+  } from 'lucide-svelte';
+  import { Alert, Badge, Card, Dialog, StatsPill } from '../ui';
   import { appStore } from '../../store.svelte';
-  import { formatScheduleRef, parseScheduleRef, getAvailableDestinos, validateOrigemOwnership } from '../../scheduleRef';
-  
-  const CONTACT_EMAIL = 'lucasprett129@gmail.com';
-  
-  // Form state
-  let showForm = $state(false);
-  let editingMovimentacao = $derived(appStore.editingMovimentacao);
+  import {
+    createScheduleRef,
+    formatScheduleRef,
+    getAvailableDestinos,
+    parseScheduleRef,
+    validateOrigemOwnership,
+  } from '../../scheduleRef';
+  import type { EscalaItem, ScheduleRef } from '../../types';
+
+  type ScheduleSlot = 'Mulher 1' | 'Mulher 2' | 'Homem 1' | 'Homem 2';
+  type GenderTone = 'female' | 'male';
+
+  type CalendarCell =
+    | { kind: 'empty'; key: string }
+    | {
+        kind: 'day';
+        key: string;
+        date: string;
+        day: number;
+        isScheduled: boolean;
+        destinations: ScheduleRef[];
+      };
+
+  const scheduleSlots: ScheduleSlot[] = ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'];
+  const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+  let showCalendar = $state(false);
+  let showCancelDialog = $state(false);
+  let isSubmitting = $state(false);
+  let isCancelling = $state(false);
+  let formErrors = $state<Record<string, string>>({});
+  let selectedDestinationDate = $state('');
+  let calendarYear = $state(new Date().getFullYear());
+  let calendarMonthIndex = $state(new Date().getMonth());
+  let selectedDestinations = $state<ScheduleRef[]>([]);
+  let cancelOrigin = $state('');
+  let cancellationError = $state('');
   let formData = $state({
     Origem: '',
-    Destino: '',
   });
-  let formErrors = $state<Record<string, string>>({});
-  let isSubmitting = $state(false);
-  
-  // Floating pill tooltip state
-  let showPillTooltip = $state(false);
-  
-  // Derived available origins (member's current assignments)
-  let availableOrigens = $derived(() => {
-    if (!appStore.membroNome) return [];
-    
-    const origins: { value: string; label: string }[] = [];
-    const seen = new Set<string>();
-    
-    for (const item of appStore.escala) {
-      const slots = [item['Mulher 1'], item['Mulher 2'], item['Homem 1'], item['Homem 2']];
-      const hasAssignment = slots.some(slot => slot?.trim().toLowerCase() === appStore.membroNome!.toLowerCase());
-      
-      if (hasAssignment) {
-        const ref = `${item.Tipo}:${item.Data}`;
-        if (!seen.has(ref)) {
-          seen.add(ref);
-          origins.push({
-            value: ref,
-            label: formatScheduleRef(ref),
-          });
-        }
-      }
-    }
-    
-    return origins;
+
+  let mySchedule = $derived.by(() =>
+    appStore.escala.filter((item) => getMemberAssignments(item).length > 0),
+  );
+
+  let memberGenderTone = $derived.by((): GenderTone => {
+    const memberSlot = mySchedule.flatMap((item) => getMemberAssignments(item))[0];
+    return memberSlot?.startsWith('Mulher') ? 'female' : 'male';
   });
-  
-  // Derived available destinations based on selected origin
-  let availableDestinos = $derived(() => {
+
+  let availableDestinos = $derived.by(() => {
     if (!formData.Origem || !appStore.membroNome) return [];
-    
-    const destinos = getAvailableDestinos(appStore.escala, formData.Origem, appStore.membroNome);
-    return destinos.map(d => ({
-      value: `${d.Tipo}:${d.Data}`,
-      label: formatScheduleRef(`${d.Tipo}:${d.Data}`),
-    }));
+    return getAvailableDestinos(appStore.escala, formData.Origem, appStore.membroNome).filter(
+      (destination) => !mySchedule.some((item) => item.Data === destination.Data),
+    );
   });
-  
-  // Validate form
+
+  let destinationChoicesForDate = $derived.by(() =>
+    availableDestinos.filter((destination) => destination.Data === selectedDestinationDate),
+  );
+
+  let selectedOriginDate = $derived(parseScheduleRef(formData.Origem)?.Data || '');
+
+  let monthLabel = $derived(
+    new Intl.DateTimeFormat('pt-BR', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(calendarYear, calendarMonthIndex, 1))),
+  );
+
+  let cancelRequests = $derived.by(() =>
+    appStore.movimentacoes.filter((movement) => movement.Origem === cancelOrigin),
+  );
+
+  let calendarCells = $derived.by(() => {
+    const firstWeekday = new Date(Date.UTC(calendarYear, calendarMonthIndex, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(calendarYear, calendarMonthIndex + 1, 0)).getUTCDate();
+    const cells: CalendarCell[] = Array.from({ length: firstWeekday }, (_, index) => ({
+      kind: 'empty',
+      key: `empty-${index}`,
+    }));
+
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const date = formatDateKey(calendarYear, calendarMonthIndex, day);
+      const scheduledEntries = appStore.escala.filter(
+        (item) => item.Data === date && getMemberAssignments(item).length > 0,
+      );
+      const destinations = availableDestinos.filter((destination) => destination.Data === date);
+
+      cells.push({
+        kind: 'day',
+        key: date,
+        date,
+        day,
+        isScheduled: scheduledEntries.length > 0,
+        destinations,
+      });
+    }
+
+    return cells;
+  });
+
+  function getMemberAssignments(item: EscalaItem): ScheduleSlot[] {
+    const memberName = String(appStore.membroNome || '').trim().toLowerCase();
+    if (!memberName) return [];
+
+    return scheduleSlots.filter(
+      (slot) => String(item[slot] || '').trim().toLowerCase() === memberName,
+    );
+  }
+
+  function hasPendingMovement(item: EscalaItem): boolean {
+    const origin = createScheduleRef(item.Tipo, item.Data);
+    return appStore.movimentacoes.some((movement) => movement.Origem === origin);
+  }
+
+  function isOwnAssignment(item: EscalaItem, slot: ScheduleSlot): boolean {
+    return getMemberAssignments(item).includes(slot);
+  }
+
+  function getNamePillClass(item: EscalaItem, slot: ScheduleSlot): string {
+    const isOwnPill = isOwnAssignment(item, slot);
+    if (!isOwnPill) {
+      return 'inline-flex items-center rounded-full border border-border bg-white px-2.5 py-1 text-xs font-medium text-foreground';
+    }
+
+    const genderClass =
+      memberGenderTone === 'female'
+        ? 'border-pink-200 bg-pink-100 text-pink-900'
+        : 'border-blue-200 bg-blue-100 text-blue-900';
+    const pendingClass =
+      hasPendingMovement(item) ? 'grayscale opacity-70' : '';
+
+    return `inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium ${genderClass} ${pendingClass}`;
+  }
+
+  function getNamePillTitle(item: EscalaItem, slot: ScheduleSlot): string {
+    const name = item[slot] || '';
+    if (isOwnAssignment(item, slot) && hasPendingMovement(item)) {
+      return `${name}. Já existe uma solicitação de troca pendente para este dia.`;
+    }
+    return name;
+  }
+
+  function openSwitchCalendar(item: EscalaItem): void {
+    formData = {
+      Origem: createScheduleRef(item.Tipo, item.Data),
+    };
+    selectedDestinationDate = '';
+    selectedDestinations = [];
+    formErrors = {};
+    calendarYear = Number(item.Data.slice(0, 4));
+    calendarMonthIndex = Number(item.Data.slice(5, 7)) - 1;
+    showCalendar = true;
+  }
+
+  function closeCalendar(): void {
+    showCalendar = false;
+    selectedDestinationDate = '';
+    selectedDestinations = [];
+    formData = { Origem: '' };
+    formErrors = {};
+  }
+
+  function changeMonth(amount: number): void {
+    const nextMonth = new Date(Date.UTC(calendarYear, calendarMonthIndex + amount, 1));
+    calendarYear = nextMonth.getUTCFullYear();
+    calendarMonthIndex = nextMonth.getUTCMonth();
+    selectedDestinationDate = '';
+  }
+
+  function selectCalendarDate(cell: Extract<CalendarCell, { kind: 'day' }>): void {
+    if (cell.kind !== 'day' || cell.destinations.length === 0) return;
+
+    if (selectedDestinationDate === cell.date) {
+      selectedDestinationDate = '';
+      return;
+    }
+
+    if (cell.destinations.length === 1) {
+      selectedDestinationDate = '';
+      toggleDestinationRef(cell.destinations[0]);
+      return;
+    }
+
+    if (selectedDestinations.length >= 3 && !cell.destinations.some(isDestinationSelected)) {
+      selectedDestinationDate = '';
+      formErrors = { Destino: 'Você pode selecionar no máximo 3 destinos para troca.' };
+      return;
+    }
+
+    selectedDestinationDate = cell.date;
+    formErrors = {};
+  }
+
+  function toggleDestinationRef(destination: ScheduleRef): void {
+    const existingIndex = selectedDestinations.findIndex(
+      (selected) => selected.Tipo === destination.Tipo && selected.Data === destination.Data,
+    );
+
+    if (existingIndex >= 0) {
+      selectedDestinations = selectedDestinations.filter((_, index) => index !== existingIndex);
+      formErrors = {};
+      return;
+    }
+
+    if (selectedDestinations.length >= 3) {
+      formErrors = { Destino: 'Você pode selecionar no máximo 3 destinos para troca.' };
+      return;
+    }
+
+    selectedDestinations = [...selectedDestinations, destination];
+    formErrors = {};
+  }
+
+  function isDestinationSelected(destination: ScheduleRef): boolean {
+    return selectedDestinations.some(
+      (selected) => selected.Tipo === destination.Tipo && selected.Data === destination.Data,
+    );
+  }
+
+  function isDestinationDateSelected(date: string): boolean {
+    return selectedDestinations.some((destination) => destination.Data === date);
+  }
+
+  function canSelectCalendarCell(cell: Extract<CalendarCell, { kind: 'day' }>): boolean {
+    return (
+      cell.destinations.length > 0 &&
+      (isDestinationDateSelected(cell.date) ||
+        selectedDestinationDate === cell.date ||
+        cell.destinations.some(isDestinationSelected) ||
+        selectedDestinations.length < 3)
+    );
+  }
+
+  function removeDestination(destination: ScheduleRef): void {
+    selectedDestinations = selectedDestinations.filter(
+      (selected) => !(selected.Tipo === destination.Tipo && selected.Data === destination.Data),
+    );
+    formErrors = {};
+  }
+
   function validateForm(): boolean {
     const errors: Record<string, string> = {};
-    
-    if (!formData.Origem) {
-      errors.Origem = 'Origem é obrigatória';
-    } else if (appStore.membroNome && !validateOrigemOwnership(appStore.escala, formData.Origem, appStore.membroNome)) {
-      errors.Origem = 'Você não está escalado nesta origem';
+
+    if (
+      !formData.Origem ||
+      !appStore.membroNome ||
+      !validateOrigemOwnership(appStore.escala, formData.Origem, appStore.membroNome)
+    ) {
+      errors.Origem = 'A origem precisa ser um dia em que você está escalado.';
     }
-    
-    if (!formData.Destino) {
-      errors.Destino = 'Destino é obrigatório';
-    } else if (formData.Destino === formData.Origem) {
-      errors.Destino = 'Destino deve ser diferente da origem';
+
+    if (selectedDestinations.length === 0) {
+      errors.Destino = 'Selecione pelo menos um destino disponível no calendário.';
+    } else if (selectedDestinations.length > 3) {
+      errors.Destino = 'Você pode selecionar no máximo 3 dias para troca.';
+    } else if (
+      selectedDestinations.some(
+        (selected) =>
+          !availableDestinos.some(
+            (destination) =>
+              destination.Tipo === selected.Tipo && destination.Data === selected.Data,
+          ),
+      )
+    ) {
+      errors.Destino = 'Um dos destinos selecionados não está mais disponível.';
     }
-    
+
     formErrors = errors;
     return Object.keys(errors).length === 0;
   }
-  
-  // Reset form
-  function resetForm() {
-    formData = {
-      Origem: '',
-      Destino: '',
-    };
-    formErrors = {};
-  }
-  
-  // Open create form
-  function openCreateForm() {
-    resetForm();
-    appStore.editingMovimentacao = null;
-    showForm = true;
-  }
-  
-  // Open edit form
-  function openEditForm(mov: typeof appStore.movimentacoes[0]) {
-    formData = {
-      Origem: mov.Origem,
-      Destino: mov.Destino,
-    };
-    appStore.editingMovimentacao = mov;
-    showForm = true;
-  }
-  
-  // Close form
-  function closeForm() {
-    showForm = false;
-    appStore.editingMovimentacao = null;
-    resetForm();
-  }
-  
-  // Handle submit
-  async function handleSubmit() {
+
+  async function handleSubmit(): Promise<void> {
     if (!validateForm()) return;
-    
+
     isSubmitting = true;
     try {
-      if (editingMovimentacao) {
-        await appStore.updateMovimentacao(editingMovimentacao.row!, {
+      const submittedDestinations = [...selectedDestinations];
+      await appStore.createMovimentacoes(
+        submittedDestinations.map((destination) => ({
           Origem: formData.Origem,
-          Destino: formData.Destino,
-        });
+          Destino: createScheduleRef(destination.Tipo, destination.Data),
+        })),
+      );
+
+      const remainingDestinations = submittedDestinations.filter(
+        (destination) =>
+          !appStore.movimentacoes.some(
+            (movement) =>
+              movement.Origem === formData.Origem &&
+              movement.Destino === createScheduleRef(destination.Tipo, destination.Data),
+          ),
+      );
+      selectedDestinations = remainingDestinations;
+
+      if (remainingDestinations.length === 0) {
+        closeCalendar();
       } else {
-        await appStore.createMovimentacao({
-          Origem: formData.Origem,
-          Destino: formData.Destino,
-        });
+        formErrors = {
+          Destino:
+            appStore.error ||
+            `${submittedDestinations.length - remainingDestinations.length} solicitações foram enviadas. Tente novamente para enviar as restantes.`,
+        };
       }
-      closeForm();
     } finally {
       isSubmitting = false;
     }
   }
-  
-  // Handle delete
-  async function handleDelete(row: number) {
-    if (!confirm('Tem certeza que deseja excluir esta solicitação de movimentação?')) return;
-    
-    await appStore.deleteMovimentacao(row);
+
+  function openCancelDialog(item: EscalaItem): void {
+    cancelOrigin = createScheduleRef(item.Tipo, item.Data);
+    cancellationError = '';
+    showCancelDialog = true;
   }
-  
-  // Disconnect
-  function handleDisconnect() {
-    if (confirm('Deseja sair? Você precisará do link de convite para acessar novamente.')) {
-      appStore.disconnect();
+
+  function closeCancelDialog(): void {
+    showCancelDialog = false;
+    cancelOrigin = '';
+    cancellationError = '';
+  }
+
+  async function confirmCancelRequests(): Promise<void> {
+    const requests = [...cancelRequests].sort((a, b) => (b.row || 0) - (a.row || 0));
+    if (requests.length === 0) {
+      closeCancelDialog();
+      return;
+    }
+
+    if (requests.some((request) => request.row === undefined)) {
+      cancellationError = 'Não foi possível identificar todas as solicitações. Atualize e tente novamente.';
+      return;
+    }
+
+    isCancelling = true;
+    cancellationError = '';
+    try {
+      await appStore.deleteMovimentacoes(
+        requests.map((request) => request.row as number),
+      );
+      const remainingRequests = appStore.movimentacoes.filter(
+        (movement) => movement.Origem === cancelOrigin,
+      );
+      if (remainingRequests.length === 0) {
+        closeCancelDialog();
+      } else {
+        cancellationError =
+          appStore.error ||
+          `Ainda há ${remainingRequests.length} solicitações pendentes para esse dia. Tente novamente para cancelar as restantes.`;
+      }
+    } finally {
+      isCancelling = false;
     }
   }
-  
-  // Format date for display
+
   function formatDateDisplay(dateStr: string): string {
     const [year, month, day] = dateStr.split('-');
     return `${day}/${month}/${year}`;
   }
-  
-  // Get member's assignments for an escala item
-  function getMemberAssignments(item: typeof appStore.escala[0]): string[] {
-    if (!appStore.membroNome) return [];
-    const slots = [
-      { label: 'Mulher 1', value: item['Mulher 1'] },
-      { label: 'Mulher 2', value: item['Mulher 2'] },
-      { label: 'Homem 1', value: item['Homem 1'] },
-      { label: 'Homem 2', value: item['Homem 2'] },
-    ];
-    return slots
-      .filter(s => s.value?.trim().toLowerCase() === appStore.membroNome!.toLowerCase())
-      .map(s => s.label);
+
+  function formatDateKey(year: number, monthIndex: number, day: number): string {
+    const month = String(monthIndex + 1).padStart(2, '0');
+    const date = String(day).padStart(2, '0');
+    return `${year}-${month}-${date}`;
   }
-  
-  // Computed stats
-  const meusEventos = $derived(appStore.escala.filter(item => getMemberAssignments(item).length > 0).length);
-  
-  // Pill tooltip content
-  const pillItems = $derived([
-    { label: 'Meus eventos', value: meusEventos, icon: Calendar },
-    { label: 'Movimentações pendentes', value: appStore.movimentacoes.length, icon: ArrowRightLeft },
-  ]);
+
+  function calendarCellClass(cell: Extract<CalendarCell, { kind: 'day' }>): string {
+    if (cell.date === selectedOriginDate) {
+      return 'cursor-not-allowed border-gray-500 bg-gray-500 text-white';
+    }
+    if (cell.isScheduled) {
+      return 'cursor-not-allowed border-gray-300 bg-gray-300 text-gray-900';
+    }
+    if (cell.destinations.length > 0) {
+      return memberGenderTone === 'female'
+        ? 'border-pink-300 bg-pink-200 text-pink-900 hover:bg-pink-300'
+        : 'border-blue-300 bg-blue-200 text-blue-900 hover:bg-blue-300';
+    }
+    return 'cursor-not-allowed border-gray-100 bg-gray-100 text-gray-400';
+  }
+
+  function calendarCellLabel(cell: Extract<CalendarCell, { kind: 'day' }>): string {
+    const date = formatDateDisplay(cell.date);
+    if (cell.date === selectedOriginDate) return `${date}: origem selecionada.`;
+    if (isDestinationDateSelected(cell.date)) {
+      return `${date}: destino selecionado. Toque novamente para remover.`;
+    }
+    if (
+      cell.destinations.length > 0 &&
+      selectedDestinations.length >= 3 &&
+      selectedDestinationDate !== cell.date
+    ) {
+      return `${date}: disponível, mas o máximo de 3 dias já foi selecionado.`;
+    }
+    if (cell.isScheduled && cell.destinations.length > 0) {
+      return `${date}: você está escalado e há outros destinos disponíveis.`;
+    }
+    if (cell.isScheduled) return `${date}: você está escalado neste dia.`;
+    if (cell.destinations.length > 0) {
+      return selectedDestinations.some((destination) => destination.Data === cell.date)
+        ? `${date}: destino selecionado.`
+        : `${date}: destino disponível.`;
+    }
+    return `${date}: indisponível para troca.`;
+  }
+
+  function handleDisconnect(): void {
+    if (confirm('Deseja sair? Você precisará do link de convite para acessar novamente.')) {
+      appStore.disconnect();
+    }
+  }
 </script>
 
 <div class="min-h-screen bg-background">
-  <!-- Header -->
-  <header class="border-b bg-card sticky top-0 z-10">
-    <div class="container mx-auto px-4 py-3 flex items-center justify-between">
+  <header class="sticky top-0 z-10 border-b bg-card">
+    <div class="container mx-auto flex items-center justify-between px-4 py-3">
       <div class="flex items-center gap-3">
         <div class="flex h-8 w-8 items-center justify-center rounded-full bg-primary/10">
           <Calendar class="h-5 w-5 text-primary" />
@@ -189,286 +438,299 @@
           <p class="text-xs text-muted-foreground">Visão de Membro</p>
         </div>
       </div>
-      
+
       <div class="flex items-center gap-2">
-        <span class="text-sm text-muted-foreground hidden sm:block">
-          {appStore.membroNome}
-        </span>
-        <Badge variant="secondary" class="hidden sm:inline-flex">
-          <User class="h-3 w-3 mr-1" />
+        <span class="hidden text-sm text-muted-foreground sm:block">{appStore.membroNome}</span>
+        <Badge variant="secondary" className="hidden sm:inline-flex">
+          <User class="mr-1 h-3 w-3" />
           Membro
         </Badge>
-        <Button variant="ghost" size="icon" onclick={handleDisconnect} aria-label="Sair">
+        <button
+          type="button"
+          class="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          onclick={handleDisconnect}
+          aria-label="Sair"
+        >
           <LogOut class="h-4 w-4" />
-        </Button>
+        </button>
       </div>
     </div>
   </header>
 
-  <!-- Main Content -->
-  <main class="container mx-auto px-4 pb-24 space-y-6">
-    <!-- Error Alert -->
+  <StatsPill
+    items={[
+      { label: 'Eventos em que estou escalado', value: mySchedule.length, tone: 'primary' },
+      { label: 'Movimentações pendentes', value: appStore.movimentacoes.length, tone: 'blue' },
+    ]}
+  />
+
+  <main class="container mx-auto space-y-6 px-4 pb-8 pt-10">
     {#if appStore.error}
-      <Alert variant="destructive" dismissible onDismiss={() => appStore.error = null}>
+      <Alert variant="destructive" dismissible onDismiss={() => (appStore.error = null)}>
         <AlertCircle class="h-4 w-4" />
         <div>{appStore.error}</div>
-        <Button variant="ghost" size="sm" onclick={() => appStore.retry()}>
-          <Loader2 class="h-4 w-4 mr-1 animate-spin" />
+        <button
+          type="button"
+          class="rounded-md px-3 py-1 text-sm hover:bg-accent"
+          onclick={() => appStore.retry()}
+        >
+          <Loader2 class="mr-1 inline h-4 w-4 animate-spin" />
           Tentar novamente
-        </Button>
+        </button>
       </Alert>
     {/if}
 
-    <!-- Loading State -->
     {#if appStore.isLoading}
       <div class="flex items-center justify-center py-12">
-        <Loader2 class="h-8 w-8 text-primary animate-spin" />
+        <Loader2 class="h-8 w-8 animate-spin text-primary" />
         <span class="sr-only">Carregando...</span>
       </div>
+    {:else if mySchedule.length === 0}
+      <div class="rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
+        <Calendar class="mx-auto mb-4 h-12 w-12 opacity-50" />
+        <p>Você não está escalado em nenhum evento.</p>
+      </div>
     {:else}
-      <!-- Schedule List -->
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Minha Escala</CardTitle>
-            <CardDescription>Eventos com nomes dos membros escalados</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {#if appStore.escala.length === 0}
-            <div class="text-center py-8 text-muted-foreground">
-              <Calendar class="h-12 w-12 mx-auto mb-4 opacity-50" />
-              <p>Nenhum evento na escala</p>
-            </div>
-          {:else}
-            <div class="space-y-3">
-              {#each appStore.escala as item (item.row)}
-                <div class="flex items-start justify-between p-4 border rounded-lg bg-card hover:bg-muted/50 transition-colors">
-                  <div class="flex-1">
-                    <div class="flex items-center gap-2 font-medium">
-                      <Calendar class="h-4 w-4 text-muted-foreground" />
-                      <span>{item.Tipo}</span>
-                    </div>
-                    <div class="text-sm text-muted-foreground mb-2">{formatDateDisplay(item.Data)}</div>
-                    
-                    <!-- Member assignments -->
-                    <div class="flex flex-wrap gap-2">
-                      {#each ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'] as slot}
-                        {#if item[slot as keyof typeof item]}
-                          <Badge 
-                            variant={getMemberAssignments(item).includes(slot) ? 'default' : 'outline'}
-                            className="text-xs"
-                          >
-                            {slot}: {item[slot as keyof typeof item]}
-                          </Badge>
-                        {/if}
-                      {/each}
-                    </div>
-                    
-                    {#if getMemberAssignments(item).length > 0}
-                      <p class="text-xs text-primary mt-1 font-medium">← Você está escalado aqui</p>
+      <div class="space-y-3">
+        {#each mySchedule as item (item.row)}
+          {@const pendingMovement = hasPendingMovement(item)}
+          <Card className="overflow-hidden">
+            <div class="flex items-start justify-between gap-4 p-4">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2 font-medium">
+                  <Calendar class="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span>{item.Tipo}</span>
+                </div>
+                <div class="mb-2 mt-1 text-sm text-muted-foreground">
+                  {formatDateDisplay(item.Data)}
+                </div>
+
+                <div class="flex flex-wrap gap-2">
+                  {#each scheduleSlots as slot}
+                    {#if item[slot]}
+                      <span
+                        class={getNamePillClass(item, slot)}
+                        title={getNamePillTitle(item, slot)}
+                      >
+                        {item[slot]}
+                      </span>
                     {/if}
-                  </div>
+                  {/each}
                 </div>
-              {/each}
-            </div>
-          {/if}
-        </CardContent>
-      </Card>
-
-      <!-- Movimentações List -->
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Minhas Movimentações</CardTitle>
-            <CardDescription>Solicitações de troca de escala pendentes</CardDescription>
-          </div>
-          <Button onclick={openCreateForm} disabled={availableOrigens.length === 0}>
-            <Plus class="h-4 w-4 mr-2" />
-            Nova Movimentação
-          </Button>
-        </CardHeader>
-        <CardContent>
-          {#if availableOrigens.length === 0}
-            <Alert variant="warning">
-              <AlertCircle class="h-4 w-4" />
-              <div class="text-sm">
-                <p class="font-medium">Você não está escalado em nenhum evento</p>
-                <p>Para solicitar uma movimentação, você precisa estar escalado em pelo menos um evento como origem.</p>
               </div>
-            </Alert>
-          {:else if appStore.movimentacoes.length === 0}
-            <div class="text-center py-8 text-muted-foreground">
-              <ArrowRightLeft class="h-12 w-12 mx-auto mb-4 opacity-50" />
-              <p>Nenhuma movimentação pendente</p>
-              <p class="text-sm">Clique em "Nova Movimentação" para solicitar uma troca</p>
-            </div>
-          {:else}
-            <div class="space-y-3">
-              {#each appStore.movimentacoes as mov (mov.row)}
-                <div class="flex items-start justify-between p-4 border rounded-lg bg-card">
-                  <div class="flex-1 space-y-2">
-                    <div class="flex items-center gap-2">
-                      <ArrowRightLeft class="h-4 w-4 text-muted-foreground" />
-                      <span class="font-medium">Movimentação solicitada</span>
-                    </div>
-                    <div class="flex flex-col sm:flex-row gap-4 text-sm ml-6">
-                      <div class="flex items-center gap-2 text-red-600">
-                        <span class="font-medium">Origem:</span>
-                        <span>{formatScheduleRef(mov.Origem)}</span>
-                      </div>
-                      <div class="flex items-center gap-2 text-green-600">
-                        <span class="font-medium">Destino:</span>
-                        <span>{formatScheduleRef(mov.Destino)}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-2 ml-4 shrink-0">
-                    <Button variant="ghost" size="icon" onclick={() => openEditForm(mov)} aria-label="Editar">
-                      <Edit class="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon" onclick={() => handleDelete(mov.row!)} aria-label="Excluir" class="text-red-600 hover:text-red-700">
-                      <Trash2 class="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </CardContent>
-      </Card>
 
-      <!-- Info Notice -->
-      <Alert variant="warning">
+              {#if pendingMovement}
+                <button
+                  type="button"
+                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  aria-label={`Cancelar solicitações para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
+                  title="Cancelar solicitações de troca deste dia"
+                  onclick={() => openCancelDialog(item)}
+                >
+                  <X class="h-5 w-5" />
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  aria-label={`Solicitar troca para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
+                  title="Solicitar troca deste dia"
+                  onclick={() => openSwitchCalendar(item)}
+                >
+                  <ArrowRightLeft class="h-5 w-5" />
+                </button>
+              {/if}
+            </div>
+          </Card>
+        {/each}
+      </div>
+
+      <Alert variant="warning" onDismiss={() => {}}>
         <AlertCircle class="h-4 w-4" />
         <div class="text-sm">
           <p class="font-medium">Importante:</p>
-          <p>Movimentações são solicitações pendentes. O processamento e efetivação da troca são feitos manualmente pelo operador.</p>
-          <p class="mt-2">A origem deve ser um evento onde você está escalado atualmente. O destino não pode ser o mesmo evento da origem.</p>
+          <p>
+            Solicitações de troca ficam pendentes até serem processadas manualmente pelo operador.
+          </p>
         </div>
       </Alert>
     {/if}
   </main>
 
-  <!-- Floating Stats Pill -->
-  <div 
-    class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 transition-all duration-200"
-    style="transform: translateX(-50%);"
+  <Dialog
+    open={showCalendar}
+    onOpenChange={(open: boolean) => {
+      if (!open) showCalendar = false;
+    }}
+    onClose={closeCalendar}
   >
-    <div class="relative">
-      <!-- Tooltip -->
-      {#if showPillTooltip}
-        <div 
-          class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 rounded-lg bg-card border shadow-lg p-3 z-50 animate-in fade-in-0 zoom-in-95"
-          role="tooltip"
+    <section class="space-y-4" aria-label="Calendário para solicitar troca de escala">
+      <div class="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          class="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-label="Mês anterior"
+          onclick={() => changeMonth(-1)}
         >
-          <div class="space-y-2">
-            {#each pillItems as item}
-              <div class="flex items-center gap-2 text-sm">
-                <item.icon class="h-4 w-4 text-primary" />
-                <div class="flex-1">
-                  <p class="font-medium">{item.label}</p>
-                  <p class="text-2xl font-bold text-primary">{item.value}</p>
-                </div>
-              </div>
-            {/each}
-          </div>
-          <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-card"></div>
-        </div>
-      {/if}
-      
-      <!-- Pill Button -->
-      <button
-        class="flex items-center gap-3 px-4 py-2 rounded-full bg-card border shadow-lg text-sm font-medium transition-all duration-200 hover:shadow-xl hover:scale-[1.02]"
-        onclick={() => showPillTooltip = !showPillTooltip}
-        aria-label="Estatísticas"
-        aria-expanded={showPillTooltip}
-      >
-        <div class="flex items-center gap-1">
-          <Calendar class="h-4 w-4 text-primary" />
-          <span class="font-bold text-primary">{meusEventos}</span>
-        </div>
-        <div class="flex items-center gap-1">
-          <ArrowRightLeft class="h-4 w-4 text-blue-600" />
-          <span class="font-bold text-blue-600">{appStore.movimentacoes.length}</span>
-        </div>
-      </button>
-    </div>
-  </div>
-
-  <!-- Movimentação Form Dialog -->
-  <Dialog open={showForm} onOpenChange={(v) => showForm = v} onClose={closeForm}>
-    <div class="space-y-6">
-      <div>
-        <h2 class="text-xl font-semibold">{editingMovimentacao ? 'Editar Movimentação' : 'Nova Movimentação'}</h2>
-        <p class="text-sm text-muted-foreground mt-1">
-          Selecione a origem (onde você está escalado atualmente) e o destino (para onde deseja ir).
-          O campo <strong>Nome</strong> é preenchido automaticamente com seu nome.
-        </p>
+          <ChevronLeft class="h-5 w-5" />
+        </button>
+        <h3 class="text-center font-semibold capitalize" aria-live="polite">{monthLabel}</h3>
+        <button
+          type="button"
+          class="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-label="Próximo mês"
+          onclick={() => changeMonth(1)}
+        >
+          <ChevronRight class="h-5 w-5" />
+        </button>
       </div>
 
-      <form onsubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
-        <div class="space-y-4">
-          <div class="space-y-2">
-            <Label for="origem">Origem *</Label>
-            <Select
-              id="origem"
-              value={formData.Origem}
-              onchange={(e) => formData.Origem = e.target.value}
-              className={formErrors.Origem ? 'border-red-500 focus:ring-red-500' : ''}
-              disabled={editingMovimentacao !== null}
-            >
-              <option value="">Selecione um evento onde você está escalado</option>
-              {#each availableOrigens as opt}
-                <option value={opt.value}>{opt.label}</option>
-              {/each}
-            </Select>
-            {#if formErrors.Origem}
-              <p class="text-sm text-red-500">{formErrors.Origem}</p>
-            {/if}
-          </div>
+      <div class="grid grid-cols-7 gap-1" role="group" aria-label="Calendário do mês">
+        {#each weekdays as weekday}
+          <span class="py-1 text-center text-xs font-semibold text-muted-foreground">
+            {weekday}
+          </span>
+        {/each}
 
-          <div class="space-y-2">
-            <Label for="destino">Destino *</Label>
-            <Select
-              id="destino"
-              value={formData.Destino}
-              onchange={(e) => formData.Destino = e.target.value}
-              className={formErrors.Destino ? 'border-red-500 focus:ring-red-500' : ''}
-              disabled={availableDestinos.length === 0}
+        {#each calendarCells as cell (cell.key)}
+          {#if cell.kind === 'empty'}
+            <span class="aspect-square" aria-hidden="true"></span>
+          {:else}
+            <button
+              type="button"
+              class={`aspect-square rounded-lg border text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed ${calendarCellClass(cell)} ${isDestinationDateSelected(cell.date) || selectedDestinationDate === cell.date ? 'ring-2 ring-primary ring-offset-2' : ''}`}
+              aria-label={calendarCellLabel(cell)}
+              aria-pressed={isDestinationDateSelected(cell.date) || selectedDestinationDate === cell.date}
+              title={calendarCellLabel(cell)}
+              disabled={!canSelectCalendarCell(cell)}
+              onclick={() => selectCalendarDate(cell)}
             >
-              {#if availableDestinos.length === 0}
-                <option value="">Selecione a origem primeiro</option>
-              {:else}
-                <option value="">Selecione o destino</option>
-                {#each availableDestinos as opt}
-                  <option value={opt.value}>{opt.label}</option>
-                {/each}
-              {/if}
-            </Select>
-            {#if formErrors.Destino}
-              <p class="text-sm text-red-500">{formErrors.Destino}</p>
-            {/if}
+              {cell.day}
+            </button>
+          {/if}
+        {/each}
+      </div>
+
+      <p class="text-xs text-muted-foreground">
+        Selecione até 3 destinos para troca. Em dias com mais de um evento, você pode escolher mais de um.
+      </p>
+
+      {#if selectedDestinationDate && destinationChoicesForDate.length > 1}
+        <div class="space-y-2" role="group" aria-label="Escolha o evento de destino">
+          <p class="text-sm font-medium">
+            Há mais de um evento em {formatDateDisplay(selectedDestinationDate)}. Escolha um ou mais:
+          </p>
+          <div class="flex flex-wrap gap-2">
+            {#each destinationChoicesForDate as destination (`${destination.Tipo}|${destination.Data}`)}
+              <button
+                type="button"
+                class={`rounded-full border px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${isDestinationSelected(destination) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-white text-foreground hover:bg-accent'}`}
+                aria-pressed={isDestinationSelected(destination)}
+                onclick={() => toggleDestinationRef(destination)}
+              >
+                {destination.Tipo}
+              </button>
+            {/each}
           </div>
         </div>
+      {/if}
 
-        <div class="flex justify-end gap-3 pt-4 border-t">
-          <Button variant="outline" type="button" onclick={closeForm}>
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={isSubmitting || availableDestinos.length === 0}>
-            {#if isSubmitting}
-              <Loader2 class="h-4 w-4 mr-2 animate-spin" />
-              Salvando...
-            {:else if editingMovimentacao}
-              Atualizar
-            {:else}
-              <Plus class="h-4 w-4 mr-2" />
-              Criar Movimentação
-            {/if}
-          </Button>
+      {#if selectedDestinations.length > 0}
+        <div class="space-y-2" aria-live="polite">
+          <p class="text-sm font-medium">{selectedDestinations.length}/3 destinos selecionados</p>
+          <ul class="space-y-2">
+            {#each selectedDestinations as destination (`${destination.Tipo}|${destination.Data}`)}
+              <li class="flex items-center justify-between gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
+                <span>{formatScheduleRef(createScheduleRef(destination.Tipo, destination.Data))}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-white hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  aria-label={`Remover destino ${formatScheduleRef(createScheduleRef(destination.Tipo, destination.Data))}`}
+                  onclick={() => removeDestination(destination)}
+                >
+                  <X class="h-4 w-4" />
+                </button>
+              </li>
+            {/each}
+          </ul>
         </div>
-      </form>
-    </div>
+      {/if}
+
+      {#if formErrors.Destino}
+        <p class="text-sm text-red-600" role="alert">{formErrors.Destino}</p>
+      {/if}
+
+      <div class="flex justify-end gap-3 border-t pt-4">
+        <button
+          type="button"
+          class="rounded-md border border-border px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          onclick={closeCalendar}
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={isSubmitting || selectedDestinations.length === 0}
+          onclick={handleSubmit}
+        >
+          {#if isSubmitting}
+            <Loader2 class="h-4 w-4 animate-spin" />
+            Enviando...
+          {:else}
+            <ArrowRightLeft class="h-4 w-4" />
+            Solicitar trocas ({selectedDestinations.length}/3)
+          {/if}
+        </button>
+      </div>
+    </section>
+  </Dialog>
+
+  <Dialog
+    open={showCancelDialog}
+    onOpenChange={(open: boolean) => {
+      if (!open) showCancelDialog = false;
+    }}
+    onClose={closeCancelDialog}
+  >
+    <section class="space-y-5" aria-labelledby="cancel-switch-title">
+      <header>
+        <h2 id="cancel-switch-title" class="text-xl font-semibold">Cancelar solicitações?</h2>
+        <p class="mt-2 text-sm text-muted-foreground">
+          {cancelRequests.length} {cancelRequests.length === 1 ? 'solicitação pendente' : 'solicitações pendentes'} para
+          <span class="font-medium text-foreground">{formatScheduleRef(cancelOrigin)}</span>
+          serão removidas.
+        </p>
+      </header>
+
+      {#if cancellationError}
+        <p class="text-sm text-red-600" role="alert">{cancellationError}</p>
+      {/if}
+
+      <div class="flex justify-end gap-3 border-t pt-4">
+        <button
+          type="button"
+          class="rounded-md border border-border px-4 py-2 text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          disabled={isCancelling}
+          onclick={closeCancelDialog}
+        >
+          Manter
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={isCancelling || cancelRequests.length === 0}
+          onclick={confirmCancelRequests}
+        >
+          {#if isCancelling}
+            <Loader2 class="h-4 w-4 animate-spin" />
+            Cancelando...
+          {:else}
+            <X class="h-4 w-4" />
+            Confirmar cancelamento
+          {/if}
+        </button>
+      </div>
+    </section>
   </Dialog>
 </div>
