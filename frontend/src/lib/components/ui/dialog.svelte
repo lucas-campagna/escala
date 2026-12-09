@@ -1,0 +1,92 @@
+<script lang="ts">
+  import { createEventDispatcher, onMount, onDestroy } from 'svelte';
+  
+  interface Props {
+    open: boolean;
+    className?: string;
+    onOpenChange?: (value: boolean) => void;
+    onClose?: () => void;
+  }
+
+  const { 
+    open, 
+    className = '', 
+    onOpenChange, 
+    onClose 
+  } = $props();
+  
+  const dispatch = createEventDispatcher<{
+    openChange: boolean;
+    close: void;
+  }>();
+  
+  let overlayRef: HTMLDivElement;
+  let contentRef: HTMLDivElement;
+  
+  function handleOverlayClick(event: MouseEvent) {
+    if (event.target === overlayRef) {
+      close();
+    }
+  }
+  
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      close();
+    }
+  }
+  
+  function close() {
+    dispatch('openChange', false);
+    dispatch('close');
+    onOpenChange?.(false);
+    onClose?.();
+  }
+  
+  // Trap focus
+  function handleFocusTrap(event: KeyboardEvent) {
+    if (!contentRef) return;
+    const focusableElements = contentRef.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    );
+    const firstElement = focusableElements[0];
+    const lastElement = focusableElements[focusableElements.length - 1];
+    
+    if (event.shiftKey && document.activeElement === firstElement) {
+      event.preventDefault();
+      lastElement?.focus();
+    } else if (!event.shiftKey && document.activeElement === lastElement) {
+      event.preventDefault();
+      firstElement?.focus();
+    }
+  }
+  
+  onMount(() => {
+    document.addEventListener('keydown', handleKeyDown);
+    document.body.style.overflow = 'hidden';
+  });
+  
+  onDestroy(() => {
+    document.removeEventListener('keydown', handleKeyDown);
+    document.body.style.overflow = '';
+  });
+</script>
+
+{#if open}
+  <div
+    class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
+    bind:this={overlayRef}
+    onclick={handleOverlayClick}
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+  >
+    <div
+      class="fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg bg-background p-6 shadow-lg"
+      bind:this={contentRef}
+      onkeydown={handleFocusTrap}
+      role="document"
+    >
+      <slot {close} />
+    </div>
+  </div>
+{/if}

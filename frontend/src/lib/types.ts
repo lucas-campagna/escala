@@ -1,0 +1,108 @@
+// API Types based on swagger.yml and backend contracts
+
+export interface Membro {
+  Nome: string;
+  Contato?: string;
+  Sexo?: string;
+  Contagem?: number;
+  Suporte: boolean;
+  Time?: string;
+  'Nome Completo'?: string;
+  'Access Token': string;
+  Desativado?: boolean;
+}
+
+export interface EscalaItem {
+  Tipo: string;
+  Data: string; // YYYY-MM-DD
+  'Mulher 1'?: string;
+  'Mulher 2'?: string;
+  'Homem 1'?: string;
+  'Homem 2'?: string;
+  quantidade_nomes: number;
+  row?: number;
+}
+
+export interface PedidoItem {
+  Data: string; // YYYY-MM-DD
+  Requerente: string;
+  Evento: string;
+  Recorrência: string; // canonical with accent
+  Recorrencia?: string; // alias without accent
+  Tamanho: number;
+  row?: number;
+}
+
+export interface MovimentacaoItem {
+  Nome: string;
+  Origem: string; // Tipo:YYYY-MM-DD format
+  Destino: string; // Tipo:YYYY-MM-DD format
+  row?: number;
+}
+
+export interface ScheduleRef {
+  Tipo: string;
+  Data: string; // YYYY-MM-DD
+}
+
+export interface ApiResponse<T = unknown> {
+  status: number;
+  ok: boolean;
+  error?: string;
+  code?: string;
+  recurso?: string;
+  acao?: string;
+  count?: number;
+  data?: T;
+  membro?: string;
+  suporte?: boolean;
+  message?: string;
+  item?: T;
+  solicitadoPor?: string;
+  rotated?: boolean;
+  access_token?: string;
+  endpoints?: {
+    get: string[];
+    post: string[];
+  };
+}
+
+export interface CreatePedidoRequest {
+  recurso: 'pedido' | 'pedidos';
+  Data: string;
+  Requerente: string;
+  Evento: string;
+  Recorrência: string;
+  Tamanho: number;
+}
+
+export interface CreateMovimentacaoRequest {
+  recurso: 'movimentacao' | 'movimentacoes';
+  token?: string;
+  access_token?: string;
+  Nome: string;
+  Origem: string; // Tipo:YYYY-MM-DD
+  Destino: string; // Tipo:YYYY-MM-DD
+}
+
+export interface RotateAccessTokenRequest {
+  recurso: 'auth';
+  acao: 'rotate';
+  token: string;
+}
+
+export interface StoredCredentials {
+  deployment_id: string;
+  access_token: string;
+  access_token_rotated_at: string; // ISO timestamp
+}
+
+export type UserRole = 'support' | 'member';
+
+export interface AppState {
+  credentials: StoredCredentials | null;
+  role: UserRole | null;
+  membroNome: string | null;
+  isLoading: boolean;
+  error: string | null;
+}
