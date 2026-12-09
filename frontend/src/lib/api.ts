@@ -8,6 +8,9 @@ import type {
   MovimentacaoItem,
   CreatePedidoRequest,
   CreateMovimentacaoRequest,
+  BatchCreatePedidosRequest,
+  BatchCreateMovimentacoesRequest,
+  BatchDeleteRequest,
   RotateAccessTokenRequest,
   StoredCredentials,
   Membro,
@@ -132,6 +135,17 @@ export async function createPedido(credentials: StoredCredentials, pedido: Omit<
   });
 }
 
+export async function createPedidos(
+  credentials: StoredCredentials,
+  pedidos: BatchCreatePedidosRequest['items'],
+): Promise<ApiResponse<PedidoItem>> {
+  return postJson<PedidoItem>(credentials, {
+    recurso: 'pedido',
+    acao: 'create',
+    items: pedidos,
+  });
+}
+
 /**
  * POST update pedido
  */
@@ -155,6 +169,17 @@ export async function deletePedido(credentials: StoredCredentials, row: number):
   });
 }
 
+export async function deletePedidos(
+  credentials: StoredCredentials,
+  rows: BatchDeleteRequest['rows'],
+): Promise<ApiResponse> {
+  return postJson<unknown>(credentials, {
+    recurso: 'pedido',
+    acao: 'delete',
+    rows,
+  });
+}
+
 /**
  * POST create movimentação
  */
@@ -163,6 +188,18 @@ export async function createMovimentacao(credentials: StoredCredentials, mov: Om
     recurso: 'movimentacao',
     token: credentials.access_token,
     ...mov,
+  });
+}
+
+export async function createMovimentacoes(
+  credentials: StoredCredentials,
+  movimentacoes: BatchCreateMovimentacoesRequest['items'],
+): Promise<ApiResponse<MovimentacaoItem>> {
+  return postJson<MovimentacaoItem>(credentials, {
+    recurso: 'movimentacao',
+    acao: 'create',
+    token: credentials.access_token,
+    items: movimentacoes,
   });
 }
 
@@ -187,6 +224,18 @@ export async function deleteMovimentacao(credentials: StoredCredentials, row: nu
     recurso: 'movimentacao',
     acao: 'delete',
     row,
+    token: credentials.access_token,
+  });
+}
+
+export async function deleteMovimentacoes(
+  credentials: StoredCredentials,
+  rows: BatchDeleteRequest['rows'],
+): Promise<ApiResponse> {
+  return postJson<unknown>(credentials, {
+    recurso: 'movimentacao',
+    acao: 'delete',
+    rows,
     token: credentials.access_token,
   });
 }

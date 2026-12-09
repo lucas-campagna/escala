@@ -54,11 +54,13 @@ export interface ApiResponse<T = unknown> {
   acao?: string;
   count?: number;
   data?: T;
+  items?: T[];
   membro?: string;
   suporte?: boolean;
   message?: string;
   item?: T;
   solicitadoPor?: string;
+  deletedRows?: number[];
   rotated?: boolean;
   access_token?: string;
   endpoints?: {
@@ -83,6 +85,26 @@ export interface CreateMovimentacaoRequest {
   access_token?: string;
   Origem: string; // Tipo:YYYY-MM-DD
   Destino: string; // Tipo:YYYY-MM-DD
+}
+
+export interface BatchCreateMovimentacoesRequest {
+  recurso: 'movimentacao' | 'movimentacoes';
+  acao?: 'create';
+  items: Array<Pick<CreateMovimentacaoRequest, 'Origem' | 'Destino'>>;
+}
+
+export interface BatchCreatePedidosRequest {
+  recurso: 'pedido' | 'pedidos';
+  acao?: 'create';
+  items: Array<Pick<CreatePedidoRequest, 'Data' | 'Evento' | 'Recorrência' | 'Tamanho'>>;
+}
+
+export interface BatchDeleteRequest {
+  recurso: 'pedido' | 'pedidos' | 'movimentacao' | 'movimentacoes';
+  acao: 'delete';
+  token?: string;
+  access_token?: string;
+  rows: number[];
 }
 
 export interface RotateAccessTokenRequest {

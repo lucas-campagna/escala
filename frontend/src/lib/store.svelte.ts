@@ -26,10 +26,10 @@ import {
   createPedido as apiCreatePedido,
   updatePedido as apiUpdatePedido,
   deletePedido as apiDeletePedido,
-  createMovimentacao as apiCreateMovimentacao,
+  createMovimentacoes as apiCreateMovimentacoes,
+  deleteMovimentacoes as apiDeleteMovimentacoes,
   updateMovimentacao as apiUpdateMovimentacao,
-  deleteMovimentacao as apiDeleteMovimentacao,
-  rotateAccessToken,
+  rotateAccessToken as apiRotateAccessToken,
   isDefinitiveAuthError,
   isTransientError,
 } from './api';
@@ -356,7 +356,7 @@ export class AppStore {
     if (!this.credentials || !this.canRotate) return;
     
     try {
-      const rotationResponse = await rotateAccessToken(this.credentials);
+      const rotationResponse = await apiRotateAccessToken(this.credentials);
       
       if (rotationResponse.ok && rotationResponse.access_token) {
         // Save new token
@@ -498,55 +498,54 @@ export class AppStore {
   }
 
   /**
-   * Create multiple destinations for the same schedule origin, then refresh once.
-   * Returns the number that the API confirmed so the UI can safely retry any remainder.
+   * Create multiple destinations for the same schedule origin in one request.
+   * Returns the number of destinations that ended up recorded.
    */
   async createMovimentacoes(
     movements: Array<Omit<MovimentacaoItem, 'row' | 'Nome'>>,
   ): Promise<number> {
     if (!this.credentials || !this.membroNome || movements.length === 0) return 0;
 
-    this.beginDataAction();
-    this.error = null;
-    let created = 0;
-    let attemptedWrite = false;
-    let failureMessage = '';
-
-    try {
-      for (const movement of movements) {
-        const alreadyPending = this.movimentacoes.some(
+    const pending = movements.filter(
+      (movement) =>
+        !this.movimentacoes.some(
           (existing) =>
             existing.Origem === movement.Origem && existing.Destino === movement.Destino,
-        );
-        if (alreadyPending) {
-          created += 1;
-          continue;
-        }
+        ),
+    );
+    if (pending.length === 0) return movements.length;
 
-        attemptedWrite = true;
-        const result = await apiCreateMovimentacao(this.credentials, {
-          Origem: movement.Origem,
-          Destino: movement.Destino,
-        });
-
-        if (!result.ok) {
-          failureMessage = result.error || 'Erro ao criar movimentação';
-          break;
-        }
-        created += 1;
+    this.beginDataAction();
+    this.error = null;
+    try {
+      const result = await apiCreateMovimentacoes(this.credentials, pending);
+      if (result.ok) {
+        await this.loadDataAndRotate();
+        return movements.length;
       }
 
-      // Re-read after every attempted write, including a failed/uncertain
-      // response, so retries can detect requests that were actually recorded.
-      if (attemptedWrite) await this.loadDataAndRotate();
-      if (failureMessage) this.error = failureMessage;
-      return created;
+      const failureMessage = result.error || 'Erro ao criar movimentação';
+      await this.loadDataAndRotate();
+      this.error = failureMessage;
+      const recorded = movements.filter((movement) =>
+        this.movimentacoes.some(
+          (existing) =>
+            existing.Origem === movement.Origem && existing.Destino === movement.Destino,
+        ),
+      ).length;
+      return recorded;
     } catch (err) {
       this.handleError(err);
-      failureMessage = this.error || 'Erro ao criar movimentação';
-      if (attemptedWrite) await this.loadDataAndRotate();
+      const failureMessage = this.error || 'Erro ao criar movimentação';
+      await this.loadDataAndRotate();
       this.error = failureMessage;
-      return created;
+      const recorded = movements.filter((movement) =>
+        this.movimentacoes.some(
+          (existing) =>
+            existing.Origem === movement.Origem && existing.Destino === movement.Destino,
+        ),
+      ).length;
+      return recorded;
     } finally {
       this.endDataAction();
     }
@@ -580,8 +579,7 @@ export class AppStore {
   }
 
   /**
-   * Delete rows in descending sheet order so earlier removals do not shift the
-   * remaining row selectors. Refresh once after the batch.
+   * Delete multiple rows in one request. Refresh after the write to confirm.
    */
   async deleteMovimentacoes(rows: number[]): Promise<number> {
     if (!this.credentials || rows.length === 0) return 0;
@@ -594,30 +592,29 @@ export class AppStore {
 
     this.beginDataAction();
     this.error = null;
-    let deleted = 0;
-    let attemptedDelete = false;
-    let failureMessage = '';
-
     try {
-      for (const row of orderedRows) {
-        attemptedDelete = true;
-        const result = await apiDeleteMovimentacao(this.credentials, row);
-        if (!result.ok) {
-          failureMessage = result.error || 'Erro ao excluir movimentação';
-          break;
-        }
-        deleted += 1;
+      const result = await apiDeleteMovimentacoes(this.credentials, orderedRows);
+      if (result.ok) {
+        await this.loadDataAndRotate();
+        return orderedRows.length;
       }
 
-      if (attemptedDelete) await this.loadDataAndRotate();
-      if (failureMessage) this.error = failureMessage;
-      return deleted;
+      const failureMessage = result.error || 'Erro ao excluir movimentação';
+      await this.loadDataAndRotate();
+      this.error = failureMessage;
+      const remaining = orderedRows.filter((row) =>
+        this.movimentacoes.some((movement) => movement.row === row),
+      ).length;
+      return orderedRows.length - remaining;
     } catch (err) {
       this.handleError(err);
-      failureMessage = this.error || 'Erro ao excluir movimentação';
-      if (attemptedDelete) await this.loadDataAndRotate();
+      const failureMessage = this.error || 'Erro ao excluir movimentação';
+      await this.loadDataAndRotate();
       this.error = failureMessage;
-      return deleted;
+      const remaining = orderedRows.filter((row) =>
+        this.movimentacoes.some((movement) => movement.row === row),
+      ).length;
+      return orderedRows.length - remaining;
     } finally {
       this.endDataAction();
     }
