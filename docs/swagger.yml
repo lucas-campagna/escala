@@ -1,13 +1,15 @@
 openapi: 3.0.3
 info:
   title: IBC Escala & Pedidos API (Google Apps Script)
-  version: 1.1.0
+  version: 1.2.0
   description: |
     OpenAPI specification for the Google Apps Script Web App (`api.gs`).
-    - **Ministers / Requesters (Type 1):** Can query (`GET`) and create (`POST`) `pedidos` (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`). No access to `escala` or `movimentacoes`.
-    - **Team Members (Type 2):** Authenticate via `Access Token` from the `Membros` sheet (`token` / `access_token` query parameter, `token` / `access_token` POST body field, or `Authorization: Bearer <token>` header). Can query `escala` and query/create `movimentacoes` (`Nome`, `Origem`, `Destino`).
+    - **Ministers / Requesters (Type 1):** Can query (`GET`) and create (`POST`) `pedidos` (`Data`, `Evento`, `Recorrência`, `Tamanho`). `Requerente` is derived from the authenticated member's `Membros.Nome`. No access to `escala` or `movimentacoes`.
+    - **Team Members (Type 2):** Authenticate via `Access Token` from the `Membros` sheet (`token` / `access_token` query parameter, `token` / `access_token` POST body field, or `Authorization: Bearer <token>` header). Can query `escala` and query/create `movimentacoes` (`Origem`, `Destino`). `Nome` is derived from the authenticated member's `Membros.Nome`.
+    - **Composite schedule references:** `Origem` and `Destino` use format `Tipo:YYYY-MM-DD` (e.g., `Culto Dominical Matutino:2027-01-03`).
     - **Token rotation:** Send `POST` with `recurso: auth`, `acao: rotate`, and the current token. The response includes the replacement token. Repeating the same rotation with the old token for a short retry window returns the current token without rotating again.
     - **Write isolation:** `POST` requests never write directly to the `Escala` sheet.
+    - **Owner-scoped CRUD:** Users may only create, update, or delete their own requests. Ownership is enforced server-side by validating the authenticated member's `Nome` against `Pedidos.Requerente` or `Movimentações.Nome`.
 
 servers:
   - url: https://script.google.com/macros/s/{deploymentId}/exec
@@ -31,7 +33,7 @@ paths:
         - Omit `recurso`: returns available endpoints metadata.
         - `recurso=pedidos`: returns `Pedidos` rows (optional `requerente` filter).
         - `recurso=escala`: requires valid member `Access Token`; returns `Escala` rows (optional `data` and `tipo` filters).
-        - `recurso=movimentacoes`: requires valid member `Access Token`; returns `Movimentações` rows (optional `nome` filter).
+        - `recurso=movimentacoes`: requires valid member `Access Token`; returns `Movimentações` rows (optional `nome`, `origem`, `destino` filters).
       parameters:
         - name: recurso
           in: query
@@ -69,6 +71,20 @@ paths:
           schema:
             type: string
             example: Cláudia
+        - name: origem
+          in: query
+          required: false
+          description: Filter `movimentacoes` by `Origem` composite reference (`Tipo:YYYY-MM-DD`).
+          schema:
+            type: string
+            example: "Culto Dominical Matutino:2027-01-03"
+        - name: destino
+          in: query
+          required: false
+          description: Filter `movimentacoes` by `Destino` composite reference (`Tipo:YYYY-MM-DD`).
+          schema:
+            type: string
+            example: "Culto Dominical Matutino:2027-01-10"
         - name: token
           in: query
           required: false
@@ -129,14 +145,15 @@ paths:
                     count: 1
                     data:
                       - Nome: Cláudia
-                        Origem: "2027-01-03"
-                        Destino: "2027-01-17"
+                        Origem: "Culto Dominical Matutino:2027-01-03"
+                        Destino: "Culto Dominical Matutino:2027-01-10"
 
     post:
       summary: Create a Pedido or Movimentação, or rotate an Access Token
       description: |
         Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos`, `movimentacao`/`movimentacoes`, or `auth`).
         Never modifies the `Escala` sheet directly.
+        Owner identity (`Requerente` for pedidos, `Nome` for movimentacoes) is derived from the authenticated member's `Membros.Nome` — client-supplied values are ignored.
       requestBody:
         required: true
         content:
@@ -160,7 +177,6 @@ paths:
                 value:
                   recurso: pedido
                   Data: "2027-02-15"
-                  Requerente: Pr. Paulo Palmeira
                   Evento: Vigília de Oração
                   Recorrência: única
                   Tamanho: 10
@@ -169,9 +185,8 @@ paths:
                 value:
                   recurso: movimentacao
                   token: "tok_claudia_123"
-                  Nome: Cláudia
-                  Origem: "2027-01-03"
-                  Destino: "2027-01-17"
+                  Origem: "Culto Dominical Matutino:2027-01-03"
+                  Destino: "Culto Dominical Matutino:2027-01-10"
               rotacionarToken:
                 summary: Rotate the current member Access Token
                 value:
@@ -255,7 +270,7 @@ components:
 
     CreatePedidoRequest:
       type: object
-      required: [recurso, Data, Requerente, Evento, Recorrência, Tamanho]
+      required: [recurso, Data, Evento, Recorrência, Tamanho]
       properties:
         recurso:
           type: string
@@ -265,9 +280,6 @@ components:
           type: string
           format: date
           example: "2027-02-15"
-        Requerente:
-          type: string
-          example: Pr. Paulo Palmeira
         Evento:
           type: string
           example: Vigília de Oração
@@ -381,16 +393,16 @@ components:
           example: Cláudia
         Origem:
           type: string
-          format: date
-          example: "2027-01-03"
+          description: Composite schedule reference in format "Tipo:YYYY-MM-DD"
+          example: "Culto Dominical Matutino:2027-01-03"
         Destino:
           type: string
-          format: date
-          example: "2027-01-17"
+          description: Composite schedule reference in format "Tipo:YYYY-MM-DD"
+          example: "Culto Dominical Matutino:2027-01-10"
 
     CreateMovimentacaoRequest:
       type: object
-      required: [recurso, Nome, Origem, Destino]
+      required: [recurso, Origem, Destino]
       properties:
         recurso:
           type: string
@@ -403,17 +415,14 @@ components:
         access_token:
           type: string
           description: Alias for `token`.
-        Nome:
-          type: string
-          example: Cláudia
         Origem:
           type: string
-          format: date
-          example: "2027-01-03"
+          description: Source schedule reference in format "Tipo:YYYY-MM-DD". Must be an assignment belonging to the authenticated member.
+          example: "Culto Dominical Matutino:2027-01-03"
         Destino:
           type: string
-          format: date
-          example: "2027-01-17"
+          description: Destination schedule reference in format "Tipo:YYYY-MM-DD". Must be a valid schedule entry different from Origem.
+          example: "Culto Dominical Matutino:2027-01-10"
 
     MovimentacoesListResponse:
       type: object
@@ -518,3 +527,4 @@ components:
           type: string
           description: Optional machine-readable error code.
           example: TOKEN_ROTATION_BUSY
+          enum: [TOKEN_ROTATION_BUSY, DUPLICATE_ACCESS_TOKEN, TOKEN_ROTATION_FAILED, FORBIDDEN_OWNER_MISMATCH]

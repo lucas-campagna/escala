@@ -80,7 +80,6 @@ export interface CreateMovimentacaoRequest {
   recurso: 'movimentacao' | 'movimentacoes';
   token?: string;
   access_token?: string;
-  Nome: string;
   Origem: string; // Tipo:YYYY-MM-DD
   Destino: string; // Tipo:YYYY-MM-DD
 }

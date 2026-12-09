@@ -10,7 +10,9 @@
  *   - Se `Suporte` NÃO estiver marcado: retorna os nomes (`Mulher 1`, `Mulher 2`, `Homem 1`, `Homem 2`).
  * - CRUD completo em 'Pedidos' (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`)
  *   e em 'Movimentações' (`Nome`, `Origem`, `Destino`).
+ * - `Origem` e `Destino` usam formato composto `Tipo:YYYY-MM-DD`.
  * - NUNCA escreve diretamente na aba 'Escala'.
+ * - Ownership: só o dono (Membros.Nome) pode editar/excluir seus próprios Pedidos/Movimentações.
  */
 
 const SHEETS_API = {
@@ -24,6 +26,9 @@ const SHEETS_API = {
 // alguns minutos caso a resposta da primeira chamada não chegue ao navegador.
 const TOKEN_ROTATION_RETRY_TTL_SECONDS = 300;
 
+/**
+ * Entry point for GET requests.
+ */
 function doGet(e) {
   try {
     const params = (e && e.parameter) || {};
@@ -68,7 +73,7 @@ function doGet(e) {
       return handleListPedidos_(params, membro);
     }
 
-    if (recurso === 'movimentacao' || recurso === 'movimentacoes' || recurso === 'movimentacoes') {
+    if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
       if (acao === 'get' || acao === 'read') {
         return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, membro);
       }
@@ -88,6 +93,9 @@ function doGet(e) {
   }
 }
 
+/**
+ * Entry point for POST requests.
+ */
 function doPost(e) {
   try {
     const body = parsePostBody_(e);
@@ -123,28 +131,30 @@ function doPost(e) {
       }, 401);
     }
 
+    const membroNome = String(membro['Nome'] || '').trim();
+
     if (recurso === 'pedido' || recurso === 'pedidos') {
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
-        return handleCreatePedido_(body, membro);
+        return handleCreatePedido_(body, membroNome);
       }
       if (acao === 'update' || acao === 'edit') {
-        return handleUpdatePedido_(body, membro);
+        return handleUpdatePedido_(body, membroNome);
       }
       if (acao === 'delete' || acao === 'remove') {
-        return handleDeleteRow_(SHEETS_API.PEDIDOS, 'pedidos', body, membro);
+        return handleDeletePedido_(body, membroNome);
       }
       throw new Error('Ação inválida para pedidos: ' + acao + '. Use create, update ou delete.');
     }
 
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
-        return handleCreateMovimentacao_(body, membro);
+        return handleCreateMovimentacao_(body, membroNome);
       }
       if (acao === 'update' || acao === 'edit') {
-        return handleUpdateMovimentacao_(body, membro);
+        return handleUpdateMovimentacao_(body, membroNome);
       }
       if (acao === 'delete' || acao === 'remove') {
-        return handleDeleteRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', body, membro);
+        return handleDeleteMovimentacao_(body, membroNome);
       }
       throw new Error('Ação inválida para movimentacoes: ' + acao + '. Use create, update ou delete.');
     }
@@ -221,7 +231,7 @@ function handleGetEscala_(params, membro) {
 }
 
 // ============================================================================
-// PEDIDOS (CRUD)
+// PEDIDOS (CRUD) - Owner-scoped
 // ============================================================================
 
 function handleListPedidos_(params, membro) {
@@ -252,8 +262,11 @@ function handleListPedidos_(params, membro) {
   }, 200);
 }
 
-function handleCreatePedido_(body, membro) {
+function handleCreatePedido_(body, membroNome) {
+  // Owner is derived from authenticated member - ignore client-supplied Requerente
   const pedido = validateAndNormalizePedidoPayload_(body, null);
+  pedido.Requerente = membroNome;
+
   const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
   const headers = getSheetHeaders_(sheet);
 
@@ -275,12 +288,12 @@ function handleCreatePedido_(body, membro) {
     recurso: 'pedidos',
     acao: 'create',
     message: 'Pedido criado com sucesso na aba Pedidos.',
-    membro: membro['Nome'],
+    membro: membroNome,
     item: Object.assign({ row: insertedRow }, pedido)
   }, 201);
 }
 
-function handleUpdatePedido_(body, membro) {
+function handleUpdatePedido_(body, membroNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para atualizar um pedido.');
@@ -292,8 +305,20 @@ function handleUpdatePedido_(body, membro) {
     throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
   }
 
+  // Owner check: only the requester can update
+  const existingRequerente = String(existingObj['Requerente'] || '').trim();
+  if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: você só pode editar seus próprios pedidos.',
+      code: 'FORBIDDEN_OWNER_MISMATCH'
+    }, 403);
+  }
+
   const mergedInput = Object.assign({}, existingObj, body);
   const pedidoAtualizado = validateAndNormalizePedidoPayload_(mergedInput, existingObj);
+  pedidoAtualizado.Requerente = membroNome; // Ensure owner cannot be changed
+
   writeObjectToRow_(sheet, rowNum, {
     'Data': pedidoAtualizado.Data,
     'Requerente': pedidoAtualizado.Requerente,
@@ -308,8 +333,43 @@ function handleUpdatePedido_(body, membro) {
     recurso: 'pedidos',
     acao: 'update',
     message: 'Pedido atualizado com sucesso na aba Pedidos.',
-    membro: membro['Nome'],
+    membro: membroNome,
     item: Object.assign({ row: rowNum }, pedidoAtualizado)
+  }, 200);
+}
+
+function handleDeletePedido_(body, membroNome) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) {
+    throw new Error('Campo "row" (número da linha >= 2) é obrigatório para excluir um pedido.');
+  }
+
+  const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
+  const existingObj = readSingleRowAsObject_(sheet, rowNum);
+  if (!existingObj) {
+    throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
+  }
+
+  // Owner check: only the requester can delete
+  const existingRequerente = String(existingObj['Requerente'] || '').trim();
+  if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: você só pode excluir seus próprios pedidos.',
+      code: 'FORBIDDEN_OWNER_MISMATCH'
+    }, 403);
+  }
+
+  sheet.deleteRow(rowNum);
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'pedidos',
+    acao: 'delete',
+    message: 'Pedido removido com sucesso da aba Pedidos.',
+    membro: membroNome,
+    deletedRow: rowNum,
+    item: existingObj
   }, 200);
 }
 
@@ -358,21 +418,21 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
 }
 
 // ============================================================================
-// MOVIMENTAÇÕES (CRUD)
+// MOVIMENTAÇÕES (CRUD) - Owner-scoped + Composite References
 // ============================================================================
 
 function handleListMovimentacoes_(params, membro) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES);
   const nomeFiltro = params.nome ? String(params.nome).trim().toLowerCase() : null;
-  const origemFiltro = params.origem ? normalizeDate_(params.origem) : null;
-  const destinoFiltro = params.destino ? normalizeDate_(params.destino) : null;
+  const origemFiltro = params.origem ? String(params.origem).trim() : null;
+  const destinoFiltro = params.destino ? String(params.destino).trim() : null;
 
   const filtered = rows
     .filter(item => {
       const r = item.data;
       if (nomeFiltro && String(r['Nome'] || '').trim().toLowerCase() !== nomeFiltro) return false;
-      if (origemFiltro && normalizeDate_(r['Origem']) !== origemFiltro) return false;
-      if (destinoFiltro && normalizeDate_(r['Destino']) !== destinoFiltro) return false;
+      if (origemFiltro && String(r['Origem'] || '').trim() !== origemFiltro) return false;
+      if (destinoFiltro && String(r['Destino'] || '').trim() !== destinoFiltro) return false;
       return true;
     })
     .map(item => Object.assign({ row: item.row }, item.data));
@@ -387,8 +447,11 @@ function handleListMovimentacoes_(params, membro) {
   }, 200);
 }
 
-function handleCreateMovimentacao_(body, membro) {
-  const mov = validateAndNormalizeMovimentacaoPayload_(body, membro, null);
+function handleCreateMovimentacao_(body, membroNome) {
+  // Owner is derived from authenticated member
+  const mov = validateAndNormalizeMovimentacaoPayload_(body, membroNome, null);
+  mov.Nome = membroNome;
+
   const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
   const headers = getSheetHeaders_(sheet);
 
@@ -407,12 +470,12 @@ function handleCreateMovimentacao_(body, membro) {
     recurso: 'movimentacoes',
     acao: 'create',
     message: 'Movimentação criada com sucesso na aba Movimentações.',
-    solicitadoPor: membro['Nome'],
+    solicitadoPor: membroNome,
     item: Object.assign({ row: insertedRow }, mov)
   }, 201);
 }
 
-function handleUpdateMovimentacao_(body, membro) {
+function handleUpdateMovimentacao_(body, membroNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para atualizar uma movimentação.');
@@ -424,8 +487,20 @@ function handleUpdateMovimentacao_(body, membro) {
     throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
   }
 
+  // Owner check: only the owner can update
+  const existingNome = String(existingObj['Nome'] || '').trim();
+  if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: você só pode editar suas próprias movimentações.',
+      code: 'FORBIDDEN_OWNER_MISMATCH'
+    }, 403);
+  }
+
   const mergedInput = Object.assign({}, existingObj, body);
-  const movAtualizada = validateAndNormalizeMovimentacaoPayload_(mergedInput, membro, existingObj);
+  const movAtualizada = validateAndNormalizeMovimentacaoPayload_(mergedInput, membroNome, existingObj);
+  movAtualizada.Nome = membroNome; // Ensure owner cannot be changed
+
   writeObjectToRow_(sheet, rowNum, {
     'Nome': movAtualizada.Nome,
     'Origem': movAtualizada.Origem,
@@ -437,47 +512,149 @@ function handleUpdateMovimentacao_(body, membro) {
     recurso: 'movimentacoes',
     acao: 'update',
     message: 'Movimentação atualizada com sucesso na aba Movimentações.',
-    solicitadoPor: membro['Nome'],
+    solicitadoPor: membroNome,
     item: Object.assign({ row: rowNum }, movAtualizada)
   }, 200);
 }
 
+function handleDeleteMovimentacao_(body, membroNome) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) {
+    throw new Error('Campo "row" (número da linha >= 2) é obrigatório para excluir uma movimentação.');
+  }
+
+  const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const existingObj = readSingleRowAsObject_(sheet, rowNum);
+  if (!existingObj) {
+    throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
+  }
+
+  // Owner check: only the owner can delete
+  const existingNome = String(existingObj['Nome'] || '').trim();
+  if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: você só pode excluir suas próprias movimentações.',
+      code: 'FORBIDDEN_OWNER_MISMATCH'
+    }, 403);
+  }
+
+  sheet.deleteRow(rowNum);
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'movimentacoes',
+    acao: 'delete',
+    message: 'Movimentação removida com sucesso da aba Movimentações.',
+    membro: membroNome,
+    deletedRow: rowNum,
+    item: existingObj
+  }, 200);
+}
+
+/**
+ * Validates and normalizes a movimentação payload.
+ * Supports composite references: "Tipo:YYYY-MM-DD" for Origem and Destino.
+ * Validates that Origem references an assignment belonging to the authenticated member.
+ */
 function validateAndNormalizeMovimentacaoPayload_(source, membroAutenticado, fallback) {
   const fb = fallback || {};
   const nomeRaw = source.Nome !== undefined
     ? source.Nome
-    : (source.nome !== undefined ? source.nome : (fb['Nome'] || membroAutenticado['Nome']));
+    : (source.nome !== undefined ? source.nome : (fb['Nome'] || membroAutenticado));
   const nome = String(nomeRaw || '').trim();
 
   const origemRaw = source.Origem !== undefined ? source.Origem : (source.origem !== undefined ? source.origem : fb['Origem']);
-  const origem = normalizeDate_(origemRaw);
-
   const destinoRaw = source.Destino !== undefined ? source.Destino : (source.destino !== undefined ? source.destino : fb['Destino']);
-  const destino = normalizeDate_(destinoRaw);
 
-  if (!nome) throw new Error('Campo "Nome" é obrigatório.');
-  if (!origem) throw new Error('Campo "Origem" é obrigatório e deve ser uma data válida (YYYY-MM-DD).');
-  if (!destino) throw new Error('Campo "Destino" é obrigatório e deve ser uma data válida (YYYY-MM-DD).');
+  // Parse composite references: "Tipo:YYYY-MM-DD"
+  const origemParsed = parseScheduleRef_(origemRaw);
+  const destinoParsed = parseScheduleRef_(destinoRaw);
 
-  const membros = readSheetAsObjects_(SHEETS_API.MEMBROS);
-  const membroAlvo = membros.find(m =>
-    !isTruthy_(m['Desativado']) &&
-    String(m['Nome'] || '').trim().toLowerCase() === nome.toLowerCase()
-  );
+  if (!origemParsed) {
+    throw new Error('Campo "Origem" é obrigatório e deve estar no formato "Tipo:YYYY-MM-DD".');
+  }
+  if (!destinoParsed) {
+    throw new Error('Campo "Destino" é obrigatório e deve estar no formato "Tipo:YYYY-MM-DD".');
+  }
 
-  if (!membroAlvo) {
-    throw new Error('Membro "' + nome + '" não encontrado ou desativado em Membros.');
+  if (origemParsed.Tipo === destinoParsed.Tipo && origemParsed.Data === destinoParsed.Data) {
+    throw new Error('Destino deve ser diferente da origem.');
+  }
+
+  // Validate that Origem corresponds to an assignment belonging to the member
+  if (!validateOrigemOwnership_(origemParsed, nome)) {
+    throw new Error('Você não está escalado na origem informada.');
+  }
+
+  // Validate that Destino exists in Escala
+  if (!scheduleRefExists_(destinoParsed)) {
+    throw new Error('Destino informado não existe na escala.');
   }
 
   return {
-    Nome: membroAlvo['Nome'],
-    Origem: origem,
-    Destino: destino
+    Nome: nome,
+    Origem: origemParsed.Tipo + ':' + origemParsed.Data,
+    Destino: destinoParsed.Tipo + ':' + destinoParsed.Data
   };
 }
 
+/**
+ * Parses a composite schedule reference "Tipo:YYYY-MM-DD".
+ * Splits on the LAST colon to handle event types containing colons.
+ */
+function parseScheduleRef_(ref) {
+  if (!ref || typeof ref !== 'string') return null;
+  const str = String(ref).trim();
+  const lastColonIndex = str.lastIndexOf(':');
+  if (lastColonIndex <= 0) return null;
+
+  const tipo = str.substring(0, lastColonIndex);
+  const data = str.substring(lastColonIndex + 1);
+
+  // Validate date format YYYY-MM-DD
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) return null;
+
+  return { Tipo: tipo, Data: data };
+}
+
+/**
+ * Checks if a schedule reference exists in the Escala sheet.
+ */
+function scheduleRefExists_(ref) {
+  const rows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
+  return rows.some(item => {
+    const r = item.data;
+    return String(r['Tipo'] || '').trim() === ref.Tipo &&
+           normalizeDate_(r['Data']) === ref.Data;
+  });
+}
+
+/**
+ * Validates that the authenticated member is assigned to the given schedule reference.
+ * Checks all four slots (Mulher 1, Mulher 2, Homem 1, Homem 2).
+ */
+function validateOrigemOwnership_(ref, membroNome) {
+  const rows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
+  const lowerNome = String(membroNome || '').trim().toLowerCase();
+
+  return rows.some(item => {
+    const r = item.data;
+    if (String(r['Tipo'] || '').trim() !== ref.Tipo) return false;
+    if (normalizeDate_(r['Data']) !== ref.Data) return false;
+
+    const slots = [
+      r['Mulher 1'], r['Mulher 2'],
+      r['Homem 1'], r['Homem 2']
+    ];
+    return slots.some(slot =>
+      String(slot || '').trim().toLowerCase() === lowerNome
+    );
+  });
+}
+
 // ============================================================================
-// OPERAÇÕES GENÉRICAS POR LINHA (GET BY ROW & DELETE)
+// OPERAÇÕES GENÉRICAS POR LINHA (GET BY ROW)
 // ============================================================================
 
 function handleGetByRow_(sheetName, recursoNome, params, membro) {
@@ -498,31 +675,6 @@ function handleGetByRow_(sheetName, recursoNome, params, membro) {
     acao: 'get',
     membro: membro['Nome'],
     item: Object.assign({ row: rowNum }, obj)
-  }, 200);
-}
-
-function handleDeleteRow_(sheetName, recursoNome, body, membro) {
-  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
-  if (!rowNum) {
-    throw new Error('Campo "row" (número da linha >= 2) é obrigatório para excluir um registro.');
-  }
-
-  const sheet = getRequiredSheet_(sheetName);
-  const existingObj = readSingleRowAsObject_(sheet, rowNum);
-  if (!existingObj) {
-    throw new Error('Registro na linha ' + rowNum + ' não encontrado em "' + sheetName + '".');
-  }
-
-  sheet.deleteRow(rowNum);
-
-  return jsonResponse_({
-    ok: true,
-    recurso: recursoNome,
-    acao: 'delete',
-    message: 'Registro removido com sucesso de "' + sheetName + '".',
-    membro: membro['Nome'],
-    deletedRow: rowNum,
-    item: existingObj
   }, 200);
 }
 
@@ -864,7 +1016,24 @@ function isTruthy_(val) {
 
 function jsonResponse_(payload, statusCode) {
   const body = Object.assign({ status: statusCode || 200 }, payload);
-  return ContentService
+  const output = ContentService
     .createTextOutput(JSON.stringify(body))
     .setMimeType(ContentService.MimeType.JSON);
+  
+  // Add CORS headers for browser access from GitHub Pages
+  // Note: ContentService doesn't support setHeaders directly, so we use a workaround
+  // by returning the output and letting Apps Script handle the response
+  return output;
+}
+
+/**
+ * Handles OPTIONS preflight requests for CORS
+ */
+function doOptions(e) {
+  // Apps Script doesn't allow setting headers on ContentService output directly
+  // The CORS headers must be set via the Web App deployment settings
+  // This function exists to handle the OPTIONS request
+  return ContentService
+    .createTextOutput('')
+    .setMimeType(ContentService.MimeType.TEXT);
 }

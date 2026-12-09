@@ -329,7 +329,6 @@ export class AppStore {
     this.isLoading = true;
     try {
       const result = await apiCreateMovimentacao(this.credentials, {
-        Nome: this.membroNome,
         Origem: mov.Origem,
         Destino: mov.Destino,
       });

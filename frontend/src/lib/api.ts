@@ -17,17 +17,33 @@ import { buildApiUrl } from './credentials';
 /**
  * Generic fetch wrapper that handles Apps Script responses
  * Apps Script returns HTTP 200 even for application errors - must check `ok` and `status` in JSON body
+ * 
+ * CORS workaround for Google Apps Script Web Apps:
+ * - GET requests work with CORS when deployed as "Anyone"
+ * - POST requests must use 'text/plain' content-type to avoid preflight
+ *   (Apps Script doesn't properly handle CORS preflight for application/json)
  */
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<ApiResponse<T>> {
+  const isPost = options?.method === 'POST';
+  
   const response = await fetch(url, {
     ...options,
     headers: {
-      'Content-Type': 'application/json',
+      // Use text/plain for POST to avoid CORS preflight
+      // Apps Script Web Apps accept text/plain and parse JSON from it
+      'Content-Type': isPost ? 'text/plain;charset=utf-8' : 'application/json',
       ...options?.headers,
     },
   });
   
-  const data = await response.json();
+  const text = await response.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // If response isn't JSON, wrap it
+    data = { ok: false, error: 'Resposta inválida do servidor', raw: text };
+  }
   
   // Apps Script returns HTTP 200 for application errors too
   // The actual success/failure is in the JSON body's `ok` field
@@ -90,18 +106,24 @@ export async function fetchMovimentacoes(credentials: StoredCredentials, filters
 }
 
 /**
+ * POST helper for mutations - uses text/plain to avoid CORS preflight
+ */
+async function postJson<T>(credentials: StoredCredentials, body: Record<string, unknown>): Promise<ApiResponse<T>> {
+  const url = buildApiUrl(credentials.deployment_id);
+  
+  return fetchJson<T>(url, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+/**
  * POST create pedido
  */
 export async function createPedido(credentials: StoredCredentials, pedido: Omit<CreatePedidoRequest, 'recurso'>): Promise<ApiResponse<PedidoItem>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body: CreatePedidoRequest = {
+  return postJson<PedidoItem>(credentials, {
     recurso: 'pedido',
     ...pedido,
-  };
-  
-  return fetchJson<PedidoItem>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -109,17 +131,11 @@ export async function createPedido(credentials: StoredCredentials, pedido: Omit<
  * POST update pedido
  */
 export async function updatePedido(credentials: StoredCredentials, row: number, pedido: Partial<PedidoItem>): Promise<ApiResponse<PedidoItem>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body = {
+  return postJson<PedidoItem>(credentials, {
     recurso: 'pedido',
     acao: 'update',
     row,
     ...pedido,
-  };
-  
-  return fetchJson<PedidoItem>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -127,16 +143,10 @@ export async function updatePedido(credentials: StoredCredentials, row: number, 
  * POST delete pedido
  */
 export async function deletePedido(credentials: StoredCredentials, row: number): Promise<ApiResponse<{ deletedRow: number }>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body = {
+  return postJson<{ deletedRow: number }>(credentials, {
     recurso: 'pedido',
     acao: 'delete',
     row,
-  };
-  
-  return fetchJson<{ deletedRow: number }>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -144,16 +154,10 @@ export async function deletePedido(credentials: StoredCredentials, row: number):
  * POST create movimentação
  */
 export async function createMovimentacao(credentials: StoredCredentials, mov: Omit<CreateMovimentacaoRequest, 'recurso' | 'token' | 'access_token'>): Promise<ApiResponse<MovimentacaoItem>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body: CreateMovimentacaoRequest = {
+  return postJson<MovimentacaoItem>(credentials, {
     recurso: 'movimentacao',
     token: credentials.access_token,
     ...mov,
-  };
-  
-  return fetchJson<MovimentacaoItem>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -161,18 +165,12 @@ export async function createMovimentacao(credentials: StoredCredentials, mov: Om
  * POST update movimentação
  */
 export async function updateMovimentacao(credentials: StoredCredentials, row: number, mov: Partial<MovimentacaoItem>): Promise<ApiResponse<MovimentacaoItem>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body = {
+  return postJson<MovimentacaoItem>(credentials, {
     recurso: 'movimentacao',
     acao: 'update',
     row,
     token: credentials.access_token,
     ...mov,
-  };
-  
-  return fetchJson<MovimentacaoItem>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -180,17 +178,11 @@ export async function updateMovimentacao(credentials: StoredCredentials, row: nu
  * POST delete movimentação
  */
 export async function deleteMovimentacao(credentials: StoredCredentials, row: number): Promise<ApiResponse<{ deletedRow: number }>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body = {
+  return postJson<{ deletedRow: number }>(credentials, {
     recurso: 'movimentacao',
     acao: 'delete',
     row,
     token: credentials.access_token,
-  };
-  
-  return fetchJson<{ deletedRow: number }>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
@@ -200,16 +192,10 @@ export async function deleteMovimentacao(credentials: StoredCredentials, row: nu
  * AC-5: Save replacement token and handle retry
  */
 export async function rotateAccessToken(credentials: StoredCredentials): Promise<ApiResponse<{ rotated: boolean; access_token: string }>> {
-  const url = buildApiUrl(credentials.deployment_id);
-  const body: RotateAccessTokenRequest = {
+  return postJson<{ rotated: boolean; access_token: string }>(credentials, {
     recurso: 'auth',
     acao: 'rotate',
     token: credentials.access_token,
-  };
-  
-  return fetchJson<{ rotated: boolean; access_token: string }>(url, {
-    method: 'POST',
-    body: JSON.stringify(body),
   });
 }
 
