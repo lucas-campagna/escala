@@ -11,7 +11,7 @@ flowchart LR
 
     subgraph Browser["User browser"]
         App["Svelte app<br/>GitHub Pages"]
-        Storage[("localStorage<br/>deployment_id<br/>access_token<br/>expiry")]
+        Storage[("localStorage<br/>deployment_id<br/>access_token<br/>rotation timestamp")]
     end
 
     subgraph GAS["Google Apps Script Web App"]
@@ -58,17 +58,18 @@ sequenceDiagram
     App->>App: Decode deployment ID and access token
     App->>App: Remove invite query from address bar
     App->>Store: Save deployment ID and access token
-    App->>API: POST auth rotate with current token
-    API->>Sheets: Validate member and replace Access Token
-    API-->>App: Return replacement token and rotation status
-    App->>Store: Save replacement token and expiry
-    App->>API: GET schedule with token in query
+    App->>API: GET schedule with current token
     API->>Sheets: Read member role and schedule
     API-->>App: Return role-specific schedule
     App->>App: Show support or member view
+    App->>API: POST auth rotate after successful GET and UI update
+    API->>Sheets: Replace Access Token
+    API-->>App: Return replacement token and rotation status
+    App->>Store: Save replacement token and rotation timestamp
 
     Note over API,App: Old token can retry rotation for 5 minutes only
-    Note over API,Sheets: The 30-minute TTL is not yet enforced
+    Note over API,Sheets: Backend tokens do not expire by age
+    Note over App: Rotate after the GET on first use or when the 30-minute client interval is due
 ```
 
 The invite value is Base64 encoding, not encryption. Address-bar cleanup does
@@ -84,31 +85,39 @@ flowchart TD
     Decode["Decode pair and remove query from address bar"]
     Saved{"Complete pair in localStorage?"}
     Welcome["Welcome / setup page<br/>instructions and contact email"]
-    Validate["Validate deployment and token"]
+    Load["GET schedule with current token"]
     Network{"Network/API failure?"}
     Invalid{"Definitive invalid token?"}
     Clear["Clear saved connection"]
-    Rotate["Rotate on bootstrap / renew before expiry"]
     Role{"Suporte = TRUE?"}
-    Support["Support view<br/>event dates + assigned-member counts"]
-    Member["Member view<br/>event dates + names"]
+    Support["Render support view<br/>event dates + assigned-member counts"]
+    Member["Render member view<br/>event dates + names"]
+    RotateDue{"Invitation bootstrap or 30-minute interval due?"}
+    Rotate["POST auth rotate after GET and UI update"]
+    Save["Save replacement token and rotation timestamp"]
+    Continue["Continue using app"]
     Retry["Keep credentials and show retry"]
 
     Start --> Invite
     Invite -->|Yes| Decode
-    Decode --> Validate
+    Decode --> Load
     Invite -->|No| Saved
     Saved -->|No| Welcome
-    Saved -->|Yes| Validate
-    Validate --> Network
+    Saved -->|Yes| Load
+    Load --> Network
     Network -->|Yes| Retry
     Network -->|No| Invalid
     Invalid -->|Yes| Clear
     Clear --> Welcome
-    Invalid -->|No| Rotate
-    Rotate --> Role
+    Invalid -->|No| Role
     Role -->|Yes| Support
     Role -->|No| Member
+    Support --> RotateDue
+    Member --> RotateDue
+    RotateDue -->|Yes| Rotate
+    RotateDue -->|No| Continue
+    Rotate --> Save
+    Save --> Continue
 ```
 
 Transient network/CORS failures must not be treated as invalid credentials.
@@ -117,57 +126,103 @@ Role-specific frontend views do not replace backend authorization checks.
 ## 4. Sheets and schedule references
 
 ```mermaid
-flowchart TB
-    Members["Membros<br/>Nome · Contato · Sexo · Contagem<br/>Suporte · Time · Nome Completo · Access Token"]
-    Schedule["Escala<br/>Tipo · Data · Mulher 1 · Mulher 2<br/>Homem 1 · Homem 2"]
-    Patterns["Eventos Padrões<br/>Nome · Mulheres · Homens · Ocorrência"]
-    Pedidos["Pedidos<br/>Data · Requerente · Evento<br/>Recorrência · Tamanho"]
-    Moves["Movimentações<br/>Nome · Origem · Destino"]
-    Key["Schedule entry key<br/>(Tipo, Data)"]
+classDiagram
+    direction LR
 
-    Patterns -->|"annual generation"| Schedule
-    Members -->|"assignments use member names;<br/>Suporte controls API projection"| Schedule
-    Schedule --- Key
-    Key -->|"Origem references both Tipo and Data"| Moves
-    Key -->|"Destino references both Tipo and Data"| Moves
-    Pedidos -. "manual processing; no automatic conversion" .-> Schedule
+    class Membro {
+        +String Nome
+        +String Contato
+        +String Sexo
+        +Number Contagem
+        +Boolean Suporte
+        +String Time
+        +String NomeCompleto
+        +String AccessToken
+    }
+
+    class Escala {
+        +String Tipo
+        +Date Data
+        +String Mulher1
+        +String Mulher2
+        +String Homem1
+        +String Homem2
+    }
+
+    class EventoPadrao {
+        +String Nome
+        +Number Mulheres
+        +Number Homens
+        +String Ocorrencia
+    }
+
+    class Pedido {
+        +Date Data
+        +String Requerente
+        +String Evento
+        +String Recorrencia
+        +Number Tamanho
+    }
+
+    class ScheduleRef {
+        +String Tipo
+        +Date Data
+    }
+
+    class Movimentacao {
+        +String Nome
+        +ScheduleRef Origem
+        +ScheduleRef Destino
+    }
+
+    EventoPadrao ..> Escala : annual generation
+    Membro ..> Escala : slot values use Nome
+    Escala ..> ScheduleRef : composite key
+    Movimentacao --> ScheduleRef : Origem
+    Movimentacao --> ScheduleRef : Destino
+    Pedido ..> Escala : manual processing
 ```
 
 `Origem` and `Destino` are composite references to a schedule entry, not
 date-only values. At the API boundary, each should carry both fields, for
 example `{ "Tipo": "...", "Data": "YYYY-MM-DD" }`. The current movement API
-still accepts dates only and must be updated to match.
+still accepts dates only and must be updated to match. `Membros.Nome Completo`
+remains in the sheet but is not used by the app; schedule names use `Nome`.
 
 ## 5. User actions and manual scheduling boundary
 
 ```mermaid
 flowchart LR
     Support["Support user"] -->|"Create Pedido"| API["Apps Script API"]
-    API -->|"append request"| PedidoSheet["Pedidos sheet"]
+    API -->|"append pending request"| PedidoSheet["Pedidos pending queue"]
     PedidoSheet --> Confirm["Show request-submitted confirmation"]
 
-    Operator["Human operator"] -->|"Manual review / scheduling"| ScheduleSheet["Escala sheet"]
+    Member["Member"] -->|"Request movement<br/>Origem=(Tipo, Data)<br/>Destino=(Tipo, Data)"| API
+    API -->|"append pending request<br/>and enforce owner permissions"| MoveSheet["Movimentações pending queue"]
+
+    PedidoSheet -->|"Manual processing"| Operator["Human operator"]
+    MoveSheet -->|"Manual processing"| Operator
+    Operator -->|"Processed result"| ScheduleSheet["Escala sheet"]
     ScheduleSheet -->|"Read on refresh"| API
     API --> SupportView["Support: date + count"]
     API --> MemberView["Member: date + names"]
 
-    Member["Member"] -->|"Request movement<br/>Origem=(Tipo, Data)<br/>Destino=(Tipo, Data)"| API
-    API -->|"Persist request only;<br/>must validate ownership server-side"| MoveSheet["Movimentações sheet"]
 ```
 
-Creating a `Pedido` or `Movimentação` does not directly change `Escala`.
-Request status is not currently represented in either request sheet, so the UI
-must not claim a request is approved or scheduled based only on submission.
+Every row in `Pedidos` and `Movimentações` is pending. Processing is manual;
+the result is represented in `Escala`, and the processed item should leave the
+pending queue. Creating either request does not directly change `Escala`.
 
 ## 6. Implementation gaps represented by these diagrams
 
 - The API must enforce role and record ownership; frontend routing is not a
-  security boundary.
+  security boundary. Each user may edit or delete only their own requests.
 - Movement API fields must change from date-only values to composite
   (`Tipo`, `Data`) references.
-- The member view requires full names; the API currently returns schedule cell
-  values and does not resolve `Membros.Nome Completo`.
-- A 30-minute access-token TTL requires backend expiry enforcement and expiry
-  metadata. The current rotation endpoint only changes the token when called.
+- `Membros.Nome Completo` is not used by the app; display names come from
+  `Membros.Nome` as stored in `Escala`.
+- The 30-minute interval is a frontend rotation cadence only. The backend token
+  does not expire by age, and rotation must happen after the data GET and UI
+  update.
 - GitHub Pages browser CORS behavior must be verified against the deployed
   Apps Script web app.

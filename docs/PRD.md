@@ -53,8 +53,8 @@ The backend identifies the user from the `Access Token` in `Membros`. The
 
 | User | Schedule view | App actions |
 |---|---|---|
-| `Suporte = TRUE` | Event type, date, and assigned-member count; no names | Create a `Pedido` |
-| `Suporte = FALSE` | Event type, date, and member names | Create a `Movimentação` request for their own assignment |
+| `Suporte = TRUE` | Event type, date, and assigned-member count; no names | Create, edit, or delete their own `Pedido` requests |
+| `Suporte = FALSE` | Event type, date, and member names | Create, edit, or delete their own `Movimentação` requests |
 
 The app routes to a view based on the authenticated profile/API response, not on
 credentials decoded from the invitation link alone. Hiding UI controls is not
@@ -79,8 +79,10 @@ The app will:
 3. Save the pair in `localStorage`.
 4. Use the deployment ID to build the Apps Script URL and the access token to
    authenticate API requests.
-5. After initial validation/rotation, replace the saved access token with the
-   rotated value.
+5. Perform the authenticated GET that loads the user's data and render the
+   correct view.
+6. Only after the GET succeeds and the UI is updated, rotate the token and
+   replace the saved access token.
 
 The invitation parameter is URL-encoded (prefer URL-safe Base64 when generating
 links). The app must never log the decoded token or include it in analytics or
@@ -113,7 +115,7 @@ Store both values together under a namespaced versioned key, for example:
 {
   "deployment_id": "...",
   "access_token": "...",
-  "access_token_expires_at": "..."
+  "access_token_rotated_at": "..."
 }
 ```
 
@@ -132,10 +134,12 @@ Behavior:
 The deployment ID identifies an API deployment; the access token authenticates
 one member. Do not reuse a token with a different deployment ID.
 
-## 6. Access-token lifetime and rotation
+## 6. Access-token rotation
 
-The access-token TTL is **30 minutes**. Expiration must be enforced by the
-backend; a frontend timer alone is not a security boundary.
+The frontend uses a **30-minute rotation interval**. This is a client-side
+cadence, not a token expiry: Apps Script does not expire a token based on age.
+A token remains valid at the backend until it is rotated/replaced or explicitly
+revoked.
 
 The Apps Script API exposes this POST operation:
 
@@ -148,36 +152,32 @@ The Apps Script API exposes this POST operation:
 ```
 
 On success, the response contains a replacement `access_token` and a `rotated`
-boolean. It should also return the new token's expiry time. Save the replacement
-and expiry before issuing another API request.
+boolean. Save the replacement and the local rotation timestamp.
 
-- Rotate on the first authenticated use of an invitation.
-- Renew before the 30-minute expiry, with a safety margin (for example, at
-  25 minutes). The frontend may schedule the renewal, but the backend is the
-  source of truth for token validity.
-- Serialize rotations and persist the replacement token and expiry only after a
-  successful response.
-- The previous token stops working for normal API resources immediately. For up
-  to five minutes, it can only be used to retry the rotation and retrieve the
-  current token; it cannot read or modify schedule/request data.
+- On the first use of an invitation, perform the authenticated GET needed to
+  load and render the user's data first. Only after that GET succeeds and the UI
+  is updated should the app call the rotation endpoint.
+- On later visits, use the currently saved token to GET data and update the UI
+  first. If at least 30 minutes have passed since the previous successful
+  rotation, rotate afterward.
+- Never rotate/revoke the current token before the GET that refreshes the UI.
+- After successful rotation, replace the saved token and update
+  `access_token_rotated_at`. If the GET fails, do not rotate.
+- The previous token stops working for normal API resources immediately after
+  replacement. For up to five minutes, it can only retry rotation and retrieve
+  the current token; it cannot read or modify schedule/request data.
 - The retry mapping uses Apps Script cache and is best-effort. If it is evicted
   early or expires, an administrator may need to issue a new token.
+- If rotation fails after the data is rendered, keep the current UI visible and
+  retry rotation with the same token; do not discard successfully loaded data.
 
-The current API does **not** yet enforce a 30-minute expiry or return an expiry
-time. `Membros` currently has only one `Access Token` column. Implementing a
-hard TTL therefore requires backend expiry state (or an equivalent short-lived
-session-token design); rotating the sheet value on a frontend timer alone does
-not make the old token expire at 30 minutes.
+The backend does not enforce the 30-minute interval. If the app is closed longer
+than 30 minutes, its saved token remains valid; on the next visit, the app still
+loads and renders data first, then rotates.
 
-There is also a renewal/recovery decision to make: if the app is closed or
-offline past the token's expiry, the current single-token design has no valid
-credential left to renew with. Before frontend implementation, either define a
-separate refresh/reconnect flow or accept that the user must receive a new
-invitation after expiry.
-
-Rotation limits how long an exposed old token remains useful; it does not stop
-someone holding the current token from using it or rotating it first. It also
-does not remove exposure from GET requests that still use `?token=`.
+Rotation limits how long an exposed replaced token remains useful; it does not
+stop someone holding the current token from using it or rotating it first. It
+also does not remove exposure from GET requests that still use `?token=`.
 
 ## 7. User-facing views
 
@@ -219,11 +219,10 @@ does not remove exposure from GET requests that still use `?token=`.
 
 ### Requests and status display
 
-Requests may be shown near the schedule, with distinct text labels and colors;
-color must not be the only status cue. The current `Pedidos` and `Movimentações`
-tables have no status or creation-time columns. Until a status convention or
-field is defined, the app can label them as submitted requests but cannot
-reliably distinguish pending, approved, rejected, or processed requests.
+Every row in `Pedidos` and `Movimentações` is a pending request. Processed
+requests are reflected in `Escala` and should no longer remain in the pending
+request lists. Requests may be shown near the schedule with distinct text labels
+and colors; color must not be the only cue. No request-status column is needed.
 
 ## 8. Google Sheets data model
 
@@ -261,15 +260,16 @@ ambiguous.
   headers or JSON POSTs; `curl` does not test browser CORS behavior.
 - Enforce role permissions and record ownership in Apps Script. The current API
   authenticates active tokens but does not yet consistently restrict CRUD or
-  row access by role/owner.
+  row access by role/owner. Users may edit or delete only their own requests;
+  bind request ownership to the authenticated member rather than trusting
+  client-supplied names or sheet row numbers.
 - Use stable request IDs instead of treating sheet row numbers as durable
   identifiers before relying on update/delete from the frontend.
 - Update the movement API to accept and return both `Tipo` and `Data` for
   `Origem` and `Destino`; validate that `Origem` identifies an assignment
   belonging to the authenticated member.
-- To display full names, ensure the API returns `Membros.Nome Completo` (or
-  ensure `Escala` itself stores the full names); the current schedule generator
-  writes `Membros.Nome`.
+- The app uses the names already present in `Escala`; `Membros.Nome Completo` is
+  not required by the frontend.
 
 ## 10. Acceptance criteria
 
@@ -277,15 +277,17 @@ ambiguous.
   information.
 - A valid invitation is parsed, removed from the address bar, saved in
   `localStorage`, and routed to the correct role view.
-- A successful token rotation replaces the locally stored token; a retry with
-  the old token within the retry window returns the current token without
-  rotating it again.
-- The backend rejects an access token after its 30-minute TTL, and a successful
-  renewal stores the replacement token and its expiry in `localStorage`.
+- Initial and later data GETs update the UI before any due token rotation.
+- A successful token rotation replaces the locally stored token and updates
+  `access_token_rotated_at`; a retry with the old token within the retry window
+  returns the current token without rotating it again.
+- Apps Script does not expire tokens by age; the 30-minute interval is enforced
+  only by the frontend's rotation behavior.
 - Support users see dates and assigned-member counts but no names.
 - Member users see the schedule names and can submit a movement request.
 - Movement requests identify both source and destination schedule entries by
   their `Tipo` and `Data`.
 - Support users can submit a pedido with the `Recorrência` field.
+- Users can edit or delete only their own requests.
 - Loading, empty, invalid-credential, network, and API-error states are
   understandable on a phone and accessible without relying on color alone.
