@@ -36,8 +36,8 @@ function doGet(e) {
           ],
           post: [
             '{"recurso":"auth","acao":"rotate","token":"<Current Access Token>"}',
-            '{"recurso":"pedidos","acao":"create|update|delete","token":"<Access Token>",...}',
-            '{"recurso":"movimentacoes","acao":"create|update|delete","token":"<Access Token>",...}'
+            '{"recurso":"pedidos","acao":"create|update|delete","token":"<Access Token>",...}; create accepts items:[...], delete accepts rows:[...]',
+            '{"recurso":"movimentacoes","acao":"create|update|delete","token":"<Access Token>",...}; create accepts items:[...], delete accepts rows:[...]'
           ]
         }
       }, 200);
@@ -131,7 +131,9 @@ function doPost(e) {
       if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
         return withRequestMutationLock_(function() {
-          return handleCreatePedido_(body, membroNome);
+          return Array.isArray(body.items)
+            ? handleCreatePedidos_(body, membroNome)
+            : handleCreatePedido_(body, membroNome);
         });
       }
       if (acao === 'update' || acao === 'edit') {
@@ -141,7 +143,9 @@ function doPost(e) {
       }
       if (acao === 'delete' || acao === 'remove') {
         return withRequestMutationLock_(function() {
-          return handleDeletePedido_(body, membroNome);
+          return Array.isArray(body.rows)
+            ? handleDeletePedidos_(body, membroNome)
+            : handleDeletePedido_(body, membroNome);
         });
       }
       throw new Error('Ação inválida para pedidos: ' + acao + '. Use create, update ou delete.');
@@ -152,7 +156,9 @@ function doPost(e) {
       if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
         return withRequestMutationLock_(function() {
-          return handleCreateMovimentacao_(body, membroNome);
+          return Array.isArray(body.items)
+            ? handleCreateMovimentacoes_(body, membroNome)
+            : handleCreateMovimentacao_(body, membroNome);
         });
       }
       if (acao === 'update' || acao === 'edit') {
@@ -162,7 +168,9 @@ function doPost(e) {
       }
       if (acao === 'delete' || acao === 'remove') {
         return withRequestMutationLock_(function() {
-          return handleDeleteMovimentacao_(body, membroNome);
+          return Array.isArray(body.rows)
+            ? handleDeleteMovimentacoes_(body, membroNome)
+            : handleDeleteMovimentacao_(body, membroNome);
         });
       }
       throw new Error('Ação inválida para movimentacoes: ' + acao + '. Use create, update ou delete.');
@@ -308,6 +316,51 @@ function handleCreatePedido_(body, membroNome) {
   }, 201);
 }
 
+function handleCreatePedidos_(body, membroNome) {
+  const items = normalizeBatchItems_(body.items);
+  if (items.length === 0) throw new Error('Campo "items" deve conter ao menos um pedido.');
+
+  const pedidos = items.map(function(item) {
+    return validateAndNormalizePedidoPayload_(
+      Object.assign({}, item, { Requerente: membroNome }),
+      null
+    );
+  });
+
+  const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
+  const headers = getSheetHeaders_(sheet);
+  const startRow = sheet.getLastRow() + 1;
+  const rows = pedidos.map(function(pedido) {
+    const rowMap = {
+      'Data': pedido.Data,
+      'Requerente': pedido.Requerente,
+      'Evento': pedido.Evento,
+      'Recorrência': pedido['Recorrência'],
+      'Recorrencia': pedido['Recorrência'],
+      'Tamanho': pedido.Tamanho
+    };
+    return headers.map(function(h) { return rowMap[h] !== undefined ? rowMap[h] : ''; });
+  });
+
+  if (rows.length > 0) {
+    sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
+  }
+
+  const createdItems = pedidos.map(function(pedido, index) {
+    return Object.assign({ row: startRow + index }, pedido);
+  });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'pedidos',
+    acao: 'create',
+    message: createdItems.length + ' pedido(s) criado(s) com sucesso na aba Pedidos.',
+    membro: membroNome,
+    count: createdItems.length,
+    items: createdItems
+  }, 201);
+}
+
 function handleUpdatePedido_(body, membroNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
@@ -385,6 +438,44 @@ function handleDeletePedido_(body, membroNome) {
     membro: membroNome,
     deletedRow: rowNum,
     item: existingObj
+  }, 200);
+}
+
+function handleDeletePedidos_(body, membroNome) {
+  const rows = normalizeBatchRows_(body.rows);
+  const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
+  const items = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowNum = rows[i];
+    const existingObj = readSingleRowAsObject_(sheet, rowNum);
+    if (!existingObj) {
+      throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
+    }
+    const existingRequerente = String(existingObj['Requerente'] || '').trim();
+    if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+      return jsonResponse_({
+        ok: false,
+        error: 'Acesso negado: você só pode excluir seus próprios pedidos.',
+        code: 'FORBIDDEN_OWNER_MISMATCH'
+      }, 403);
+    }
+    items.push(Object.assign({ row: rowNum }, existingObj));
+  }
+
+  // Delete bottom-up so row numbers remain valid.
+  rows.slice().sort(function(a, b) { return b - a; }).forEach(function(rowNum) {
+    sheet.deleteRow(rowNum);
+  });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'pedidos',
+    acao: 'delete',
+    message: rows.length + ' pedido(s) removido(s) com sucesso da aba Pedidos.',
+    membro: membroNome,
+    deletedRows: rows,
+    items: items
   }, 200);
 }
 
@@ -493,6 +584,47 @@ function handleCreateMovimentacao_(body, membroNome) {
   }, 201);
 }
 
+function handleCreateMovimentacoes_(body, membroNome) {
+  const items = normalizeBatchItems_(body.items);
+  if (items.length === 0) throw new Error('Campo "items" deve conter ao menos uma movimentação.');
+
+  const movimentos = items.map(function(item) {
+    const mov = validateAndNormalizeMovimentacaoPayload_(item, membroNome, null);
+    mov.Nome = membroNome;
+    return mov;
+  });
+
+  const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const headers = getSheetHeaders_(sheet);
+  const startRow = sheet.getLastRow() + 1;
+  const rows = movimentos.map(function(mov) {
+    const rowMap = {
+      'Nome': mov.Nome,
+      'Origem': mov.Origem,
+      'Destino': mov.Destino
+    };
+    return headers.map(function(h) { return rowMap[h] !== undefined ? rowMap[h] : ''; });
+  });
+
+  if (rows.length > 0) {
+    sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
+  }
+
+  const createdItems = movimentos.map(function(mov, index) {
+    return Object.assign({ row: startRow + index }, mov);
+  });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'movimentacoes',
+    acao: 'create',
+    message: createdItems.length + ' movimentação(ões) criada(s) com sucesso na aba Movimentações.',
+    solicitadoPor: membroNome,
+    count: createdItems.length,
+    items: createdItems
+  }, 201);
+}
+
 function handleUpdateMovimentacao_(body, membroNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
@@ -567,6 +699,43 @@ function handleDeleteMovimentacao_(body, membroNome) {
     membro: membroNome,
     deletedRow: rowNum,
     item: existingObj
+  }, 200);
+}
+
+function handleDeleteMovimentacoes_(body, membroNome) {
+  const rows = normalizeBatchRows_(body.rows);
+  const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const items = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowNum = rows[i];
+    const existingObj = readSingleRowAsObject_(sheet, rowNum);
+    if (!existingObj) {
+      throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
+    }
+    const existingNome = String(existingObj['Nome'] || '').trim();
+    if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+      return jsonResponse_({
+        ok: false,
+        error: 'Acesso negado: você só pode excluir suas próprias movimentações.',
+        code: 'FORBIDDEN_OWNER_MISMATCH'
+      }, 403);
+    }
+    items.push(Object.assign({ row: rowNum }, existingObj));
+  }
+
+  rows.slice().sort(function(a, b) { return b - a; }).forEach(function(rowNum) {
+    sheet.deleteRow(rowNum);
+  });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'movimentacoes',
+    acao: 'delete',
+    message: rows.length + ' movimentação(ões) removida(s) com sucesso da aba Movimentações.',
+    membro: membroNome,
+    deletedRows: rows,
+    items: items
   }, 200);
 }
 
@@ -945,6 +1114,29 @@ function parseRowNumber_(val) {
   const num = Number(val);
   if (!Number.isInteger(num) || num < 2) return null;
   return num;
+}
+
+function normalizeBatchItems_(items) {
+  if (!Array.isArray(items)) throw new Error('Campo "items" deve ser uma lista.');
+  if (items.length === 0) throw new Error('Campo "items" deve conter ao menos um item.');
+  return items.map(function(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('Cada item em "items" deve ser um objeto.');
+    }
+    return item;
+  });
+}
+
+function normalizeBatchRows_(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error('Campo "rows" deve conter ao menos uma linha.');
+  }
+  const normalized = rows.map(function(row) {
+    const rowNum = parseRowNumber_(row);
+    if (!rowNum) throw new Error('Cada item em "rows" deve ser um número de linha >= 2.');
+    return rowNum;
+  });
+  return Array.from(new Set(normalized));
 }
 
 /**
