@@ -1,14 +1,104 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { AlertCircle, CalendarDays, Loader2, RefreshCw } from 'lucide-svelte';
+  import { AlertCircle, CalendarDays, Download, Loader2, RefreshCw, X } from 'lucide-svelte';
   import LandingPage from './lib/components/views/LandingPage.svelte';
   import SupportView from './lib/components/views/SupportView.svelte';
   import MemberView from './lib/components/views/MemberView.svelte';
   import { appStore } from './lib/store.svelte';
 
-  // Initialize app on mount
+  interface InstallPromptEvent extends Event {
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+  }
+
+  const INSTALL_DISMISSED_KEY = 'escala:pwa-install-dismissed';
+  let deferredInstallPrompt = $state<InstallPromptEvent | null>(null);
+  let showInstallPrompt = $state(false);
+  let showIosInstallInstructions = $state(false);
+
+  function isStandaloneApp(): boolean {
+    const safariNavigator = navigator as Navigator & { standalone?: boolean };
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      safariNavigator.standalone === true
+    );
+  }
+
+  function isIosDevice(): boolean {
+    return (
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+  }
+
+  function installPromptWasDismissed(): boolean {
+    try {
+      return sessionStorage.getItem(INSTALL_DISMISSED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissInstallPrompt(): void {
+    showInstallPrompt = false;
+    showIosInstallInstructions = false;
+    deferredInstallPrompt = null;
+    try {
+      sessionStorage.setItem(INSTALL_DISMISSED_KEY, 'true');
+    } catch {
+      // The install suggestion still closes if session storage is unavailable.
+    }
+  }
+
+  function handleBeforeInstallPrompt(event: Event): void {
+    event.preventDefault();
+    if (isStandaloneApp() || installPromptWasDismissed()) return;
+
+    deferredInstallPrompt = event as InstallPromptEvent;
+    showIosInstallInstructions = false;
+    showInstallPrompt = true;
+  }
+
+  function handleAppInstalled(): void {
+    deferredInstallPrompt = null;
+    showInstallPrompt = false;
+    showIosInstallInstructions = false;
+  }
+
+  async function installApp(): Promise<void> {
+    const installPrompt = deferredInstallPrompt;
+    if (!installPrompt) return;
+
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (choice.outcome === 'accepted') {
+        showInstallPrompt = false;
+      } else {
+        dismissInstallPrompt();
+      }
+    } catch (error) {
+      console.warn('Escala PWA install prompt failed:', error);
+      dismissInstallPrompt();
+    }
+  }
+
   onMount(() => {
     appStore.initialize();
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    if (!isStandaloneApp() && isIosDevice() && !installPromptWasDismissed()) {
+      showIosInstallInstructions = true;
+      showInstallPrompt = true;
+    }
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
   });
 </script>
 
@@ -30,6 +120,60 @@
     </span>
     <span class="sr-only">Sincronizando seus dados</span>
   </div>
+{/if}
+
+{#if showInstallPrompt && !appStore.isLoading}
+  <aside
+    class="fixed bottom-4 left-1/2 z-[70] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 space-y-3 rounded-2xl border border-border bg-card p-4 text-card-foreground shadow-xl"
+    aria-label="Instalar o aplicativo Escala"
+    aria-live="polite"
+  >
+    <div class="flex items-start gap-3">
+      <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <Download class="h-5 w-5" aria-hidden="true" />
+      </span>
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold">Instale o Escala</p>
+        {#if showIosInstallInstructions}
+          <p class="mt-1 text-sm text-muted-foreground">
+            No menu Compartilhar do navegador, escolha “Adicionar à Tela de Início”.
+          </p>
+        {:else}
+          <p class="mt-1 text-sm text-muted-foreground">
+            Adicione o Escala à tela inicial para abrir como um aplicativo.
+          </p>
+        {/if}
+      </div>
+      <button
+        type="button"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        aria-label="Fechar sugestão de instalação"
+        onclick={dismissInstallPrompt}
+      >
+        <X class="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
+
+    {#if deferredInstallPrompt}
+      <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          class="rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          onclick={dismissInstallPrompt}
+        >
+          Agora não
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          onclick={installApp}
+        >
+          <Download class="h-4 w-4" aria-hidden="true" />
+          Instalar
+        </button>
+      </div>
+    {/if}
+  </aside>
 {/if}
 
 {#if appStore.isLoading}
