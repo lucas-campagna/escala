@@ -1,9 +1,3 @@
-const SHEETS_GERAR = {
-  ESCALA: 'Escala',
-  MEMBROS: 'Membros',
-  EVENTOS_PADROES: 'Eventos Padrões'
-};
-
 function gerarEscalaAnual(ano) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const escalaSheet = getOrCreateSheet_(ss, SHEETS_GERAR.ESCALA, [
