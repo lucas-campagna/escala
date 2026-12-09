@@ -7,42 +7,52 @@
   --color-primary: #aa3bff;
   --color-primary-bg: rgba(170, 59, 255, 0.1);
   --color-primary-border: rgba(170, 59, 255, 0.5);
-  
+  --color-primary-foreground: #fff;
+  --color-background: #fff;
+  --color-foreground: #08060d;
+  --color-card: #fff;
+  --color-card-foreground: #08060d;
+  --color-border: #e5e4e7;
+  --color-input: #e5e4e7;
+  --color-muted: #f4f3f7;
+  --color-muted-foreground: #6b6375;
+  --color-secondary: #f4f3f7;
+  --color-secondary-foreground: #08060d;
+  --color-accent: #f4f3f7;
+  --color-accent-foreground: #08060d;
+  --color-ring: #aa3bff;
+  --color-ring-offset-background: #fff;
+
   --shadow-default: rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
 }
 
 @layer base {
   :root {
+    color-scheme: light;
     --text: #6b6375;
     --text-h: #08060d;
     --bg: #fff;
     --border: #e5e4e7;
   }
-  
-  /* Force light theme - disable dark mode */
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --text: #6b6375;
-      --text-h: #08060d;
-      --bg: #fff;
-      --border: #e5e4e7;
-    }
+
+  html {
+    min-height: 100%;
+    color-scheme: light;
+    background: #fff;
   }
   
   * {
     box-sizing: border-box;
   }
   
-  html, body {
-    margin: 0;
-    padding: 0;
-    overflow-x: hidden;
-    /* Ensure scrolling works properly */
-    -webkit-overflow-scrolling: touch;
-  }
-  
+  html,
   body {
+    min-height: 100%;
     margin: 0;
+  }
+
+  body {
+    min-height: 100vh;
     font-family: var(--font-sans);
     font-size: 18px;
     line-height: 145%;
@@ -53,7 +63,8 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    min-height: 100vh;
+    overflow-x: clip;
+    -webkit-overflow-scrolling: touch;
   }
   
   @media (max-width: 1024px) {
@@ -95,7 +106,6 @@
   }
 }
 
-/* Ensure dialog backdrop doesn't block scrolling on mobile */
 @layer components {
   .dialog-backdrop {
     position: fixed;
@@ -104,17 +114,19 @@
     background-color: rgba(0, 0, 0, 0.5);
     backdrop-filter: blur(4px);
   }
-  
+
   .dialog-content {
     position: fixed;
     left: 50%;
     top: 50%;
     z-index: 50;
-    width: 100%;
+    width: calc(100% - 2rem);
     max-width: 32rem;
+    max-height: calc(100dvh - 2rem);
     transform: translate(-50%, -50%);
+    overflow-y: auto;
     border-radius: 0.5rem;
-    background-color: white;
+    background-color: #fff;
     padding: 1.5rem;
     box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
   }

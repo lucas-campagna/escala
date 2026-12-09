@@ -8,9 +8,9 @@
     variants: {
       variant: {
         default: 'bg-background text-foreground',
-        destructive: 'border-red-500/50 text-red-500 dark:border-red-500 [&>svg]:text-red-500',
-        success: 'border-green-500/50 text-green-500 dark:border-green-500 [&>svg]:text-green-500',
-        warning: 'border-yellow-500/50 text-yellow-500 dark:border-yellow-500 [&>svg]:text-yellow-500',
+        destructive: 'border-red-500/50 text-red-500 [&>svg]:text-red-500',
+        success: 'border-green-500/50 text-green-500 [&>svg]:text-green-500',
+        warning: 'border-yellow-500/50 text-yellow-500 [&>svg]:text-yellow-500',
       },
     },
     defaultVariants: {

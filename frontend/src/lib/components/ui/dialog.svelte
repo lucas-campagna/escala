@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { createEventDispatcher, onMount, onDestroy } from 'svelte';
-  
   interface Props {
     open: boolean;
     className?: string;
@@ -15,13 +13,8 @@
     onClose 
   } = $props();
   
-  const dispatch = createEventDispatcher<{
-    openChange: boolean;
-    close: void;
-  }>();
-  
-  let overlayRef: HTMLDivElement;
-  let contentRef: HTMLDivElement;
+  let overlayRef = $state<HTMLDivElement | undefined>();
+  let contentRef = $state<HTMLDivElement | undefined>();
   
   function handleOverlayClick(event: MouseEvent) {
     if (event.target === overlayRef) {
@@ -36,8 +29,6 @@
   }
   
   function close() {
-    dispatch('openChange', false);
-    dispatch('close');
     onOpenChange?.(false);
     onClose?.();
   }
@@ -59,15 +50,21 @@
       firstElement?.focus();
     }
   }
-  
-  onMount(() => {
-    document.addEventListener('keydown', handleKeyDown);
+
+  // Dialogs stay mounted while closed. Only lock scrolling while the dialog is
+  // actually open, then restore the body's previous inline overflow value.
+  $effect(() => {
+    if (!open) return;
+
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-  });
-  
-  onDestroy(() => {
-    document.removeEventListener('keydown', handleKeyDown);
-    document.body.style.overflow = '';
+
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
   });
 </script>
 
@@ -81,7 +78,7 @@
     tabindex="-1"
   >
     <div
-      class="fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg bg-background p-6 shadow-lg"
+      class="fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg bg-background p-6 shadow-lg"
       bind:this={contentRef}
       onkeydown={handleFocusTrap}
       role="document"
