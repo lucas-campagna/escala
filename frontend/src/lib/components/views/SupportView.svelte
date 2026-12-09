@@ -1,10 +1,7 @@
 <script lang="ts">
-  import { Calendar, Plus, Edit, Trash2, AlertCircle, CheckCircle, XCircle, Loader2, LogOut, User, Mail, Info } from 'lucide-svelte';
-  import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, Button, Input, Label, Select, Textarea, Badge, Alert, Separator, Dialog } from '../ui';
+  import { Calendar, Plus, Edit, Trash2, AlertCircle, Loader2, LogOut, User } from 'lucide-svelte';
+  import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, Button, Input, Label, Select, Textarea, Badge, Alert, Separator, Dialog, StatsPill } from '../ui';
   import { appStore } from '../../store.svelte';
-  import { format } from 'date-fns';
-  
-  const CONTACT_EMAIL = 'lucasprett129@gmail.com';
   
   // Form state
   let showForm = $state(false);
@@ -17,9 +14,6 @@
   });
   let formErrors = $state<Record<string, string>>({});
   let isSubmitting = $state(false);
-  
-  // Floating pill tooltip state
-  let showPillTooltip = $state(false);
   
   // Recurrence options
   const recurrenceOptions = [
@@ -144,15 +138,6 @@
     }
   }
   
-  // Computed stats
-  const totalAlocacoes = $derived(appStore.escala.reduce((sum, e) => sum + e.quantidade_nomes, 0));
-  
-  // Pill tooltip content
-  const pillItems = $derived([
-    { label: 'Eventos na escala', value: appStore.escala.length, icon: Calendar },
-    { label: 'Total de alocações', value: totalAlocacoes, icon: CheckCircle },
-    { label: 'Pedidos pendentes', value: appStore.pedidos.length, icon: AlertCircle },
-  ]);
 </script>
 
 <div class="min-h-screen bg-background">
@@ -184,8 +169,20 @@
     </div>
   </header>
 
+  <StatsPill
+    items={[
+      { label: 'Eventos na escala', value: appStore.escala.length, tone: 'primary' },
+      {
+        label: 'Total de alocações',
+        value: appStore.escala.reduce((total, event) => total + event.quantidade_nomes, 0),
+        tone: 'green',
+      },
+      { label: 'Pedidos pendentes', value: appStore.pedidos.length, tone: 'blue' },
+    ]}
+  />
+
   <!-- Main Content -->
-  <main class="container mx-auto px-4 pb-24 space-y-6">
+  <main class="container mx-auto px-4 pb-8 pt-10 space-y-6">
     <!-- Error Alert -->
     {#if appStore.error}
       <Alert variant="destructive" dismissible onDismiss={() => appStore.error = null}>
@@ -303,56 +300,6 @@
       </Alert>
     {/if}
   </main>
-
-  <!-- Floating Stats Pill -->
-  <div 
-    class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 transition-all duration-200"
-    style="transform: translateX(-50%);"
-  >
-    <div class="relative">
-      <!-- Tooltip -->
-      {#if showPillTooltip}
-        <div 
-          class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-56 rounded-lg bg-card border shadow-lg p-3 z-50 animate-in fade-in-0 zoom-in-95"
-          role="tooltip"
-        >
-          <div class="space-y-2">
-            {#each pillItems as item}
-              <div class="flex items-center gap-2 text-sm">
-                <item.icon class="h-4 w-4 text-primary" />
-                <div class="flex-1">
-                  <p class="font-medium">{item.label}</p>
-                  <p class="text-2xl font-bold text-primary">{item.value}</p>
-                </div>
-              </div>
-            {/each}
-          </div>
-          <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-card"></div>
-        </div>
-      {/if}
-      
-      <!-- Pill Button -->
-      <button
-        class="flex items-center gap-3 px-4 py-2 rounded-full bg-card border shadow-lg text-sm font-medium transition-all duration-200 hover:shadow-xl hover:scale-[1.02]"
-        onclick={() => showPillTooltip = !showPillTooltip}
-        aria-label="Estatísticas"
-        aria-expanded={showPillTooltip}
-      >
-        <div class="flex items-center gap-1">
-          <Calendar class="h-4 w-4 text-primary" />
-          <span class="font-bold text-primary">{appStore.escala.length}</span>
-        </div>
-        <div class="flex items-center gap-1">
-          <CheckCircle class="h-4 w-4 text-green-600" />
-          <span class="font-bold text-green-600">{totalAlocacoes}</span>
-        </div>
-        <div class="flex items-center gap-1">
-          <AlertCircle class="h-4 w-4 text-blue-600" />
-          <span class="font-bold text-blue-600">{appStore.pedidos.length}</span>
-        </div>
-      </button>
-    </div>
-  </div>
 
   <!-- Pedido Form Dialog -->
   <Dialog open={showForm} onOpenChange={(v) => showForm = v} onClose={closeForm}>
