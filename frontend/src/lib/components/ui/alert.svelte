@@ -24,15 +24,15 @@
     variant?: AlertVariant;
     className?: string;
     dismissible?: boolean;
-    onDismiss?: () => void;
+    onDismiss?: (() => void) | undefined;
   }
 
   const { 
     variant = 'default', 
     className = '', 
     dismissible = false, 
-    onDismiss 
-  } = $props();
+    onDismiss = undefined
+  }: Props = $props();
   
   const computedClass = $derived(alertVariants({ variant, class: className }));
 </script>

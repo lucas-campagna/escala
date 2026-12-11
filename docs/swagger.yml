@@ -4,8 +4,8 @@ info:
   version: 1.3.0
   description: |
     OpenAPI specification for the Google Apps Script Web App (`api.gs`).
-    - **Support members (`Membros.Suporte = TRUE`):** Can query the redacted `escala` projection and create/list/update/delete their own `pedidos`. `Requerente` is derived from the authenticated member's `Membros.Nome`.
-    - **Schedule members (`Membros.Suporte = FALSE`):** Can query the named `escala` projection and create/list/update/delete their own `movimentacoes`. `Nome` is derived from the authenticated member's `Membros.Nome`.
+    - **Support members (`Usuarios.Admin = FALSE e Usuarios.Escalado = FALSE`):** Can query the redacted `escala` projection and create/list/update/delete their own `pedidos`. `Requerente` is derived from the authenticated member's `Usuarios.Nome`.
+    - **Schedule members (`Usuarios.Admin = FALSE e Usuarios.Escalado = TRUE`):** Can query the named `escala` projection and create/list/update/delete their own `movimentacoes`. `Nome` is derived from the authenticated member's `Usuarios.Nome`.
     - **Composite schedule references:** `Origem` and `Destino` use format `Tipo:YYYY-MM-DD` (e.g., `Culto Dominical Matutino:2027-01-03`).
     - **Token rotation:** Send `POST` with `recurso: auth`, `acao: rotate`, and the current token. The response includes the replacement token. Repeating the same rotation with the old token for a short retry window returns the current token without rotating again.
     - **Write isolation:** `POST` requests never write directly to the `Escala` sheet.
@@ -35,7 +35,7 @@ paths:
         - `recurso=pedidos`: returns only the authenticated support member's `Pedidos` rows (optional `requerente` filter can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
         - `recurso=escala`: requires valid member `Access Token`; returns `Escala` rows (optional `data` and `tipo` filters).
         - `recurso=movimentacoes`: returns only the authenticated schedule member's `Movimentações` rows (optional filters can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
-        - Duplicate active `Membros.Nome` values fail closed for request resources because the existing sheets use the name as the owner key.
+        - Duplicate active `Usuarios.Nome` values fail closed for request resources because the existing sheets use the name as the owner key.
       parameters:
         - name: recurso
           in: query
@@ -143,7 +143,7 @@ paths:
                     status: 200
                     ok: true
                     recurso: escala
-                    membro: Cláudia
+                    usuario: Cláudia
                     count: 1
                     data:
                       - Tipo: Culto Dominical Matutino
@@ -157,7 +157,7 @@ paths:
                     status: 200
                     ok: true
                     recurso: movimentacoes
-                    membro: Cláudia
+                    usuario: Cláudia
                     count: 1
                     data:
                       - Nome: Cláudia
@@ -169,7 +169,7 @@ paths:
       description: |
         Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos`, `movimentacao`/`movimentacoes`, or `auth`).
         Never modifies the `Escala` sheet directly.
-        Owner identity (`Requerente` for pedidos, `Nome` for movimentacoes) is derived from the authenticated member's `Membros.Nome` — client-supplied values are ignored.
+        Owner identity (`Requerente` for pedidos, `Nome` for movimentacoes) is derived from the authenticated member's `Usuarios.Nome` — client-supplied values are ignored.
         For browser calls, send the JSON text with `Content-Type: text/plain;charset=utf-8` to avoid an unsupported CORS preflight; the API parses the request body as JSON.
       requestBody:
         required: true
@@ -241,7 +241,7 @@ components:
     BearerAuth:
       type: http
       scheme: bearer
-      description: Member `Access Token` from the `Membros` sheet.
+      description: Member `Access Token` from the `Usuarios` sheet.
     TokenQuery:
       type: apiKey
       in: query
@@ -428,7 +428,7 @@ components:
 
     EscalaListResponse:
       type: object
-      required: [status, ok, recurso, membro, suporte, count, data]
+      required: [status, ok, recurso, usuario, escalado, count, data]
       properties:
         status:
           type: integer
@@ -439,10 +439,13 @@ components:
         recurso:
           type: string
           example: escala
-        membro:
+        usuario:
           type: string
           example: Cláudia
-        suporte:
+        escalado:
+          type: boolean
+          example: false
+        admin:
           type: boolean
           example: false
         count:
@@ -591,7 +594,7 @@ components:
 
     MovimentacoesListResponse:
       type: object
-      required: [status, ok, recurso, membro, count, data]
+      required: [status, ok, recurso, usuario, count, data]
       properties:
         status:
           type: integer
@@ -602,7 +605,7 @@ components:
         recurso:
           type: string
           example: movimentacoes
-        membro:
+        usuario:
           type: string
           example: Cláudia
         count:

@@ -3,20 +3,20 @@ function gerarEscalaAnual(ano) {
   const escalaSheet = getOrCreateSheet_(ss, SHEETS_API.ESCALA, [
     'Tipo', 'Data', 'Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'
   ]);
-  const membrosSheet = ss.getSheetByName(SHEETS_API.MEMBROS);
+  const usuariosSheet = ss.getSheetByName(SHEETS_API.USUARIOS);
   const eventosSheet = ss.getSheetByName(SHEETS_API.EVENTOS_PADROES);
 
-  if (!membrosSheet || !eventosSheet) {
-    throw new Error('Abas "Membros" e "Eventos Padrões" são obrigatórias.');
+  if (!usuariosSheet || !eventosSheet) {
+    throw new Error('Abas "Usuarios" e "Eventos Padrões" são obrigatórias.');
   }
 
   const targetYear = Number(ano) || new Date().getFullYear() + 1;
-  const membrosDisponiveis = readMembrosDisponiveis_(membrosSheet);
-  const mulheres = membrosDisponiveis.filter(m => String(m.Sexo || '').trim().toLowerCase() === 'feminino');
-  const homens = membrosDisponiveis.filter(m => String(m.Sexo || '').trim().toLowerCase() === 'masculino');
+  const usuariosDisponiveis = readUsuariosDisponiveis_(usuariosSheet);
+  const mulheres = usuariosDisponiveis.filter(m => String(m.Sexo || '').trim().toLowerCase() === 'feminino');
+  const homens = usuariosDisponiveis.filter(m => String(m.Sexo || '').trim().toLowerCase() === 'masculino');
 
   if (mulheres.length === 0 || homens.length === 0) {
-    throw new Error('É necessário ter membros disponíveis (Suporte falso) de ambos os sexos na aba "Membros".');
+    throw new Error('É necessário ter usuários disponíveis (Escalado marcado) de ambos os sexos na aba "Usuarios".');
   }
 
   const padroes = readEventosPadroes_(eventosSheet);
@@ -29,16 +29,13 @@ function gerarEscalaAnual(ano) {
   const freqBaseMulher = mulheres.length > 0 ? totalSlotsMulheres / mulheres.length : 0;
   const freqBaseHomem = homens.length > 0 ? totalSlotsHomens / homens.length : 0;
 
-  const unidades = buildUnidadesDeEscala_(membrosDisponiveis, freqBaseMulher, freqBaseHomem);
+  const unidades = buildUnidadesDeEscala_(usuariosDisponiveis, freqBaseMulher, freqBaseHomem);
   const linhasEscala = alocarEscalaComTimesEFrequencia_(datasDoAno, unidades);
 
-  // Altera somente a aba 'Escala'
-  const lastRow = escalaSheet.getLastRow();
-  if (lastRow > 1) {
-    escalaSheet.getRange(2, 1, lastRow - 1, 6).clearContent();
-  }
+  // Acrescenta abaixo na aba 'Escala' (sem limpar/repor linhas existentes)
   if (linhasEscala.length > 0) {
-    escalaSheet.getRange(2, 1, linhasEscala.length, 6).setValues(linhasEscala);
+    const startRow = Math.max(escalaSheet.getLastRow() + 1, 2);
+    escalaSheet.getRange(startRow, 1, linhasEscala.length, 6).setValues(linhasEscala);
   }
 
   return {
@@ -198,7 +195,7 @@ function normalizeTime_(val) {
   return Number.isNaN(num) ? str.toLowerCase() : String(num);
 }
 
-function readMembrosDisponiveis_(sheet) {
+function readUsuariosDisponiveis_(sheet) {
   const data = sheet.getDataRange().getValues();
   if (data.length < 2) return [];
   const headers = data[0].map(h => String(h || '').trim());
@@ -211,9 +208,11 @@ function readMembrosDisponiveis_(sheet) {
     })
     .filter(m => {
       const nome = String(m.Nome || '').trim();
-      const suporte = String(m.Suporte || '').trim().toLowerCase();
-      const isSuporte = suporte === 'true' || suporte === '1' || suporte === 'sim' || suporte === 'yes';
-      return nome !== '' && !isSuporte;
+      const escalado = String(m.Escalado || m.Suporte || '').trim().toLowerCase();
+      const isEscalado = escalado === 'true' || escalado === '1' || escalado === 'sim' || escalado === 'yes';
+      const desativado = String(m.Desativado || '').trim().toLowerCase();
+      const isDesativado = desativado === 'true' || desativado === '1' || desativado === 'sim' || desativado === 'yes';
+      return nome !== '' && isEscalado && !isDesativado;
     });
 }
 

@@ -1,11 +1,12 @@
 // API Types based on swagger.yml and backend contracts
 
-export interface Membro {
+export interface Usuario {
   Nome: string;
   Contato?: string;
   Sexo?: string;
   Contagem?: number;
-  Suporte: boolean;
+  Escalado: boolean;
+  Admin?: boolean;
   Time?: string;
   'Nome Completo'?: string;
   'Access Token': string;
@@ -119,7 +120,7 @@ export interface StoredCredentials {
   access_token_rotated_at: string; // ISO timestamp
 }
 
-export type UserRole = 'support' | 'member';
+export type UserRole = 'support' | 'member' | 'admin';
 
 export interface AppState {
   credentials: StoredCredentials | null;

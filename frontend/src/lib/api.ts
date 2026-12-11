@@ -88,7 +88,7 @@ export async function fetchEscala(credentials: StoredCredentials): Promise<ApiRe
 /**
  * GET /?recurso=pedidos - Returns pedidos (optionally filtered)
  */
-export async function fetchPedidos(credentials: StoredCredentials, filters?: { requerente?: string; data?: string }): Promise<ApiResponse<PedidoItem[]>> {
+export async function fetchPedidos(credentials: StoredCredentials, filters?: { requerente?: string; data?: string; escopo?: string }): Promise<ApiResponse<PedidoItem[]>> {
   const url = `${buildApiUrl(credentials.deployment_id)}${buildQueryString({
     recurso: 'pedidos',
     token: credentials.access_token,
@@ -101,7 +101,7 @@ export async function fetchPedidos(credentials: StoredCredentials, filters?: { r
 /**
  * GET /?recurso=movimentacoes - Returns movimentações (optionally filtered)
  */
-export async function fetchMovimentacoes(credentials: StoredCredentials, filters?: { nome?: string; origem?: string; destino?: string }): Promise<ApiResponse<MovimentacaoItem[]>> {
+export async function fetchMovimentacoes(credentials: StoredCredentials, filters?: { nome?: string; origem?: string; destino?: string; escopo?: string }): Promise<ApiResponse<MovimentacaoItem[]>> {
   const url = `${buildApiUrl(credentials.deployment_id)}${buildQueryString({
     recurso: 'movimentacoes',
     token: credentials.access_token,
@@ -284,4 +284,12 @@ export function isTransientError(error: unknown): boolean {
     return error.status === 0 || error.status >= 500;
   }
   return false;
+}
+
+
+export async function postAdmin(credentials: StoredCredentials, body: { acao: string; row?: number }): Promise<ApiResponse> {
+  return postJson(credentials, {
+    recurso: 'admin',
+    ...body,
+  });
 }

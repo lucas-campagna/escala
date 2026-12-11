@@ -82,8 +82,8 @@ JSON without rotating a token or writing a request.
 ## Backend
 
 The backend is in `appscript/`:
-- `api.gs` - Main API (GET/POST for escala, pedidos, movimentacoes, auth)
-- `gerar.gs` - Annual schedule generation
+- `api.gs` - Main API (GET/POST for escala, pedidos, movimentacoes, auth, admin)
+- `gerar.gs` - Annual schedule generation (append below existing rows)
 - `eventos.gs` - UI for triggering schedule generation
 - `preencher.gs` - Fill manual schedule entries
 
@@ -115,3 +115,6 @@ escala/
 │   └── smoke-test.js         # Browser smoke test for AC-12
 └── .github/workflows/        # CI/CD
 ```
+
+
+Backend sheet naming: `Usuarios` (columns include `Escalado` and `Admin`).

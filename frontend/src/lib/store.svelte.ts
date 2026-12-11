@@ -30,16 +30,17 @@ import {
   deleteMovimentacoes as apiDeleteMovimentacoes,
   updateMovimentacao as apiUpdateMovimentacao,
   rotateAccessToken as apiRotateAccessToken,
+  postAdmin as apiPostAdmin,
   isDefinitiveAuthError,
   isTransientError,
 } from './api';
 
-const SESSION_VIEW_CACHE_PREFIX = 'escala:view:v1:';
+const SESSION_VIEW_CACHE_PREFIX = 'escala:view:v2:';
 
 interface SessionViewCache {
   version: 1;
   role: UserRole;
-  membroNome: string;
+  usuarioNome: string;
   escala: EscalaItem[];
   pedidos: PedidoItem[];
   movimentacoes: MovimentacaoItem[];
@@ -76,9 +77,9 @@ function readSessionViewCache(credentials: StoredCredentials): SessionViewCache 
 
     const cache = parsed as Partial<SessionViewCache>;
     if (
-      cache.version !== 1 ||
+      cache.version !== 2 ||
       (cache.role !== 'support' && cache.role !== 'member') ||
-      typeof cache.membroNome !== 'string' ||
+      typeof cache.usuarioNome !== 'string' ||
       !Array.isArray(cache.escala) ||
       !Array.isArray(cache.pedidos) ||
       !Array.isArray(cache.movimentacoes)
@@ -123,7 +124,7 @@ export class AppStore {
   // State
   credentials = $state<StoredCredentials | null>(null);
   role = $state<UserRole | null>(null);
-  membroNome = $state<string | null>(null);
+  usuarioNome = $state<string | null>(null);
   isLoading = $state<boolean>(false);
   isSyncing = $state<boolean>(false);
   error = $state<string | null>(null);
@@ -157,12 +158,12 @@ export class AppStore {
   }
 
   private saveCurrentViewCache(): void {
-    if (!this.credentials || !this.role || !this.membroNome) return;
+    if (!this.credentials || !this.role || !this.usuarioNome) return;
 
     writeSessionViewCache(this.credentials, {
-      version: 1,
+      version: 2,
       role: this.role,
-      membroNome: this.membroNome,
+      usuarioNome: this.usuarioNome,
       escala: this.escala,
       pedidos: this.pedidos,
       movimentacoes: this.movimentacoes,
@@ -230,7 +231,7 @@ export class AppStore {
         const cachedView = readSessionViewCache(this.credentials);
         if (cachedView) {
           this.role = cachedView.role;
-          this.membroNome = cachedView.membroNome;
+          this.usuarioNome = cachedView.usuarioNome;
           this.escala = cachedView.escala;
           this.pedidos = cachedView.pedidos;
           this.movimentacoes = cachedView.movimentacoes;
@@ -274,7 +275,7 @@ export class AppStore {
           clearSessionViewCaches();
           this.credentials = null;
           this.role = null;
-          this.membroNome = null;
+          this.usuarioNome = null;
           this.escala = [];
           this.pedidos = [];
           this.movimentacoes = [];
@@ -287,14 +288,25 @@ export class AppStore {
       }
       
       // Update role and member name from response
-      this.membroNome = escalaResponse.membro || null;
-      this.role = escalaResponse.suporte === true ? 'support' : 'member';
+      this.usuarioNome = (escalaResponse as any).usuario || escalaResponse.membro || null;
+      this.role = (escalaResponse as any).admin === true
+        ? 'admin'
+        : ((escalaResponse as any).escalado === true ? 'member' : 'support');
       this.escala = escalaResponse.data || [];
       
       // Fetch role-specific data
-      if (this.role === 'support') {
+      if (this.role === 'admin') {
+        const [pedidosResponse, movResponse] = await Promise.all([
+          fetchPedidos(this.credentials, { escopo: 'admin' } as any),
+          fetchMovimentacoes(this.credentials, { escopo: 'admin' } as any),
+        ]);
+        if (!pedidosResponse.ok) throw new Error(pedidosResponse.error || 'Erro ao carregar pedidos');
+        if (!movResponse.ok) throw new Error(movResponse.error || 'Erro ao carregar movimentações');
+        this.pedidos = pedidosResponse.data || [];
+        this.movimentacoes = movResponse.data || [];
+      } else if (this.role === 'support') {
         const pedidosResponse = await fetchPedidos(this.credentials, { 
-          requerente: this.membroNome || undefined 
+          requerente: this.usuarioNome || undefined 
         });
         if (!pedidosResponse.ok) {
           if (isDefinitiveAuthError(pedidosResponse)) {
@@ -302,7 +314,7 @@ export class AppStore {
             clearSessionViewCaches();
             this.credentials = null;
             this.role = null;
-            this.membroNome = null;
+            this.usuarioNome = null;
             this.escala = [];
             this.pedidos = [];
             this.movimentacoes = [];
@@ -312,9 +324,10 @@ export class AppStore {
           throw new Error(pedidosResponse.error || 'Erro ao carregar seus pedidos');
         }
         this.pedidos = pedidosResponse.data || [];
+        this.movimentacoes = [];
       } else if (this.role === 'member') {
         const movResponse = await fetchMovimentacoes(this.credentials, { 
-          nome: this.membroNome || undefined 
+          nome: this.usuarioNome || undefined 
         });
         if (!movResponse.ok) {
           if (isDefinitiveAuthError(movResponse)) {
@@ -322,7 +335,7 @@ export class AppStore {
             clearSessionViewCaches();
             this.credentials = null;
             this.role = null;
-            this.membroNome = null;
+            this.usuarioNome = null;
             this.escala = [];
             this.pedidos = [];
             this.movimentacoes = [];
@@ -332,6 +345,7 @@ export class AppStore {
           throw new Error(movResponse.error || 'Erro ao carregar suas movimentações');
         }
         this.movimentacoes = movResponse.data || [];
+        this.pedidos = [];
       }
 
       this.saveCurrentViewCache();
@@ -396,7 +410,7 @@ export class AppStore {
     clearCredentials();
     this.credentials = null;
     this.role = null;
-    this.membroNome = null;
+    this.usuarioNome = null;
     this.isLoading = false;
     this.isSyncing = false;
     this.escala = [];
@@ -419,13 +433,13 @@ export class AppStore {
   
   // Pedido actions (support only)
   async createPedido(pedido: Omit<PedidoItem, 'row'>): Promise<boolean> {
-    if (!this.credentials || !this.membroNome) return false;
+    if (!this.credentials || !this.usuarioNome) return false;
     
     this.beginDataAction();
     try {
       const result = await apiCreatePedido(this.credentials, {
         Data: pedido.Data,
-        Requerente: this.membroNome,
+        Requerente: this.usuarioNome,
         Evento: pedido.Evento,
         Recorrência: pedido.Recorrência,
         Tamanho: pedido.Tamanho,
@@ -504,7 +518,7 @@ export class AppStore {
   async createMovimentacoes(
     movements: Array<Omit<MovimentacaoItem, 'row' | 'Nome'>>,
   ): Promise<number> {
-    if (!this.credentials || !this.membroNome || movements.length === 0) return 0;
+    if (!this.credentials || !this.usuarioNome || movements.length === 0) return 0;
 
     const pending = movements.filter(
       (movement) =>
@@ -618,6 +632,54 @@ export class AppStore {
     } finally {
       this.endDataAction();
     }
+  }
+
+  async adminApprovePedido(row: number): Promise<boolean> {
+    if (!this.credentials) return false;
+    this.beginDataAction();
+    try {
+      const result = await apiPostAdmin(this.credentials, { acao: 'approve_pedido', row });
+      if (result.ok) { await this.loadDataAndRotate(); return true; }
+      this.error = result.error || 'Erro ao aprovar pedido';
+      return false;
+    } catch (err) { this.handleError(err); return false; }
+    finally { this.endDataAction(); }
+  }
+
+  async adminRejectPedido(row: number): Promise<boolean> {
+    if (!this.credentials) return false;
+    this.beginDataAction();
+    try {
+      const result = await apiPostAdmin(this.credentials, { acao: 'reject_pedido', row });
+      if (result.ok) { await this.loadDataAndRotate(); return true; }
+      this.error = result.error || 'Erro ao rejeitar pedido';
+      return false;
+    } catch (err) { this.handleError(err); return false; }
+    finally { this.endDataAction(); }
+  }
+
+  async adminApproveMovimentacao(row: number): Promise<boolean> {
+    if (!this.credentials) return false;
+    this.beginDataAction();
+    try {
+      const result = await apiPostAdmin(this.credentials, { acao: 'approve_movimentacao', row });
+      if (result.ok) { await this.loadDataAndRotate(); return true; }
+      this.error = result.error || 'Erro ao aprovar movimentação';
+      return false;
+    } catch (err) { this.handleError(err); return false; }
+    finally { this.endDataAction(); }
+  }
+
+  async adminRejectMovimentacao(row: number): Promise<boolean> {
+    if (!this.credentials) return false;
+    this.beginDataAction();
+    try {
+      const result = await apiPostAdmin(this.credentials, { acao: 'reject_movimentacao', row });
+      if (result.ok) { await this.loadDataAndRotate(); return true; }
+      this.error = result.error || 'Erro ao rejeitar movimentação';
+      return false;
+    } catch (err) { this.handleError(err); return false; }
+    finally { this.endDataAction(); }
   }
 }
 

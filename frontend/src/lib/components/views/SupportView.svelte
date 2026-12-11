@@ -214,7 +214,7 @@
       } else {
         saved = await appStore.createPedido({
           Data: formData.Data,
-          Requerente: appStore.membroNome || '',
+          Requerente: appStore.usuarioNome || '',
           Evento: formData.Evento,
           Recorrência: formData.Recorrência,
           Tamanho: formData.Tamanho,
@@ -258,7 +258,7 @@
       
       <div class="flex items-center gap-2">
         <span class="text-sm text-muted-foreground hidden sm:block">
-          {appStore.membroNome}
+          {appStore.usuarioNome}
         </span>
         <Badge variant="secondary" class="hidden sm:inline-flex">
           <User class="h-3 w-3 mr-1" />

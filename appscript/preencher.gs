@@ -7,10 +7,10 @@
 function preencherEventosManuaisDesocupados() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheetEscala = ss.getSheetByName(CONFIG.ABA_ESCALA);
-  const sheetMembros = ss.getSheetByName(CONFIG.ABA_MEMBROS);
+  const sheetUsuarios = ss.getSheetByName((typeof SHEETS_API !== 'undefined' && SHEETS_API.USUARIOS) ? SHEETS_API.USUARIOS : (typeof CONFIG !== 'undefined' ? (CONFIG.ABA_USUARIOS || CONFIG.ABA_MEMBROS) : 'Usuarios'));
 
-  if (!sheetEscala || !sheetMembros) {
-    throw new Error("Certifique-se de que as abas 'Escala' e 'Membros' existem.");
+  if (!sheetEscala || !sheetUsuarios) {
+    throw new Error("Certifique-se de que as abas 'Escala' e 'Usuarios' existem.");
   }
 
   const dadosEscala = sheetEscala.getDataRange().getValues();
@@ -34,12 +34,12 @@ function preencherEventosManuaisDesocupados() {
     throw new Error("Não foram encontradas colunas de Mulheres/Externo ou Homens/Interno na aba 'Escala'.");
   }
 
-  const membrosAtivos = lerMembrosAtivos_(sheetMembros);
-  if (membrosAtivos.length === 0) {
-    throw new Error("Nenhum membro ativo encontrado na aba 'Membros'.");
+  const usuariosAtivos = (typeof lerUsuariosAtivos_ === 'function' ? lerUsuariosAtivos_(sheetUsuarios) : (typeof lerMembrosAtivos_ === 'function' ? lerMembrosAtivos_(sheetUsuarios) : readUsuariosDisponiveisPreencher_(sheetUsuarios)));
+  if (usuariosAtivos.length === 0) {
+    throw new Error("Nenhum usuário ativo/escalado encontrado na aba 'Usuarios'.");
   }
 
-  const unidades = construirUnidadesDeTime_(membrosAtivos);
+  const unidades = construirUnidadesDeTime_(usuariosAtivos);
   const contagem = {};
   const ultimoDia = {};
 
@@ -174,7 +174,7 @@ function preencherEventosManuaisDesocupados() {
 
   if (linhasAlteradas > 0) {
     sheetEscala.getRange(1, 1, dadosEscala.length, dadosEscala[0].length).setValues(dadosEscala);
-    atualizarContagemMembros_(sheetMembros, contagem);
+    if (typeof atualizarContagemUsuarios_ === 'function') { atualizarContagemUsuarios_(sheetUsuarios, contagem); } else if (typeof atualizarContagemMembros_ === 'function') { atualizarContagemMembros_(sheetUsuarios, contagem); }
     SpreadsheetApp.flush();
   }
 
@@ -196,4 +196,27 @@ function extrairTimestampLinha_(valorData) {
   }
   const parsed = new Date(str);
   return !isNaN(parsed.getTime()) ? parsed.getTime() : null;
+}
+
+
+function readUsuariosDisponiveisPreencher_(sheet) {
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return [];
+  const headers = data[0].map(h => String(h || '').trim());
+  return data.slice(1).map(row => {
+    const obj = {};
+    headers.forEach((h, i) => { if (h) obj[h] = row[i]; });
+    return obj;
+  }).filter(u => {
+    const nome = String(u.Nome || '').trim();
+    const escalado = String(u.Escalado ?? u.Suporte ?? '').trim().toLowerCase();
+    const desativado = String(u.Desativado || '').trim().toLowerCase();
+    const isEscalado = escalado === 'true' || escalado === '1' || escalado === 'sim' || escalado === 'yes';
+    const isDesativado = desativado === 'true' || desativado === '1' || desativado === 'sim' || desativado === 'yes';
+    return nome && isEscalado && !isDesativado;
+  }).map(u => ({
+    nome: String(u.Nome || '').trim(),
+    sexo: String(u.Sexo || '').trim().toUpperCase().startsWith('F') ? 'F' : 'M',
+    time: String(u.Time || '').trim()
+  }));
 }

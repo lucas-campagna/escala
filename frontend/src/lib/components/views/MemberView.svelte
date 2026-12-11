@@ -63,8 +63,8 @@
   });
 
   let availableDestinos = $derived.by(() => {
-    if (!formData.Origem || !appStore.membroNome) return [];
-    return getAvailableDestinos(appStore.escala, formData.Origem, appStore.membroNome).filter(
+    if (!formData.Origem || !appStore.usuarioNome) return [];
+    return getAvailableDestinos(appStore.escala, formData.Origem, appStore.usuarioNome).filter(
       (destination) => !mySchedule.some((item) => item.Data === destination.Data),
     );
   });
@@ -116,7 +116,7 @@
   });
 
   function getMemberAssignments(item: EscalaItem): ScheduleSlot[] {
-    const memberName = String(appStore.membroNome || '').trim().toLowerCase();
+    const memberName = String(appStore.usuarioNome || '').trim().toLowerCase();
     if (!memberName) return [];
 
     return scheduleSlots.filter(
@@ -260,8 +260,8 @@
 
     if (
       !formData.Origem ||
-      !appStore.membroNome ||
-      !validateOrigemOwnership(appStore.escala, formData.Origem, appStore.membroNome)
+      !appStore.usuarioNome ||
+      !validateOrigemOwnership(appStore.escala, formData.Origem, appStore.usuarioNome)
     ) {
       errors.Origem = 'A origem precisa ser um dia em que você está escalado.';
     }
@@ -440,7 +440,7 @@
       </div>
 
       <div class="flex items-center gap-2">
-        <span class="hidden text-sm text-muted-foreground sm:block">{appStore.membroNome}</span>
+        <span class="hidden text-sm text-muted-foreground sm:block">{appStore.usuarioNome}</span>
         <Badge variant="secondary" className="hidden sm:inline-flex">
           <User class="mr-1 h-3 w-3" />
           Membro

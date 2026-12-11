@@ -36,8 +36,8 @@
     disabled?: boolean;
     type?: HTMLButtonAttributes['type'];
     className?: string;
-    onclick?: (event: MouseEvent) => void;
-    href?: string;
+    onclick?: ((event: MouseEvent) => void) | undefined;
+    href?: string | undefined;
   }
 
   const { 
@@ -46,9 +46,9 @@
     disabled = false, 
     type = 'button', 
     className = '', 
-    onclick, 
-    href 
-  } = $props();
+    onclick = undefined, 
+    href = undefined
+  }: Props = $props();
 
   const computedClass = $derived(buttonVariants({ variant, size, class: className }));
 

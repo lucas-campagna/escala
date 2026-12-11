@@ -3,7 +3,7 @@ const SHEETS_API = {
   PEDIDOS: 'Pedidos',
   MOVIMENTACOES: 'Movimentações',
   EVENTOS_PADROES: 'Eventos Padrões',
-  MEMBROS: 'Membros'
+  USUARIOS: 'Usuarios'
 };
 
 // A token anterior só pode ser usada para repetir a operação de rotação por

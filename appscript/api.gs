@@ -5,14 +5,14 @@
  * - Usuário identifica-se enviando Access Token (`token`, `access_token` ou `accessToken`)
  *   junto aos dados da requisição (query string em GET ou corpo JSON em POST).
  * - Visualização de 'Escala' (GET):
- *   - Se `Suporte` estiver marcado (TRUE) em 'Membros': NÃO retorna nomes; retorna apenas
+ *   - Se `Escalado` estiver marcado (TRUE) em 'Usuarios': NÃO retorna nomes; retorna apenas
  *     `Tipo`, `Data` e a quantidade de nomes (`quantidade_nomes`).
- *   - Se `Suporte` NÃO estiver marcado: retorna os nomes (`Mulher 1`, `Mulher 2`, `Homem 1`, `Homem 2`).
+ *   - Se `Escalado` NÃO estiver marcado: retorna os nomes (`Mulher 1`, `Mulher 2`, `Homem 1`, `Homem 2`).
  * - CRUD completo em 'Pedidos' (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`)
  *   e em 'Movimentações' (`Nome`, `Origem`, `Destino`).
  * - `Origem` e `Destino` usam formato composto `Tipo:YYYY-MM-DD`.
  * - NUNCA escreve diretamente na aba 'Escala'.
- * - Ownership: só o dono (Membros.Nome) pode editar/excluir seus próprios Pedidos/Movimentações.
+ * - Ownership: só o dono (Usuarios.Nome) pode editar/excluir seus próprios Pedidos/Movimentações.
  */
 
 /**
@@ -30,7 +30,7 @@ function doGet(e) {
         ok: true,
         endpoints: {
           get: [
-            '?recurso=escala&token=<Access Token> (visualiza escala; sem nomes se Suporte=TRUE)',
+            '?recurso=escala&token=<Access Token> (visualiza escala; sem nomes se Escalado=TRUE)',
             '?recurso=pedidos&token=<Access Token>&acao=list|get&row=<n>',
             '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n>'
           ],
@@ -43,8 +43,8 @@ function doGet(e) {
       }, 200);
     }
 
-    const membro = authenticateMemberByToken_(token);
-    if (!membro) {
+    const usuario = authenticateMemberByToken_(token);
+    if (!usuario) {
       return jsonResponse_({
         ok: false,
         error: 'Acesso negado: Access Token inválido ou não informado.'
@@ -52,25 +52,31 @@ function doGet(e) {
     }
 
     if (recurso === 'escala') {
-      return handleGetEscala_(params, membro);
+      return handleGetEscala_(params, usuario);
     }
 
     if (recurso === 'pedido' || recurso === 'pedidos') {
-      const requestAccessError = validateRequestAccess_(membro, 'pedidos');
+      if (String(params.escopo || '').trim().toLowerCase() === 'admin') {
+        return handleAdminListPedidos_(params, usuario);
+      }
+      const requestAccessError = validateRequestAccess_(usuario, 'pedidos');
       if (requestAccessError) return requestAccessError;
       if (acao === 'get' || acao === 'read') {
-        return handleGetByRow_(SHEETS_API.PEDIDOS, 'pedidos', params, membro);
+        return handleGetByRow_(SHEETS_API.PEDIDOS, 'pedidos', params, usuario);
       }
-      return handleListPedidos_(params, membro);
+      return handleListPedidos_(params, usuario);
     }
 
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
-      const requestAccessError = validateRequestAccess_(membro, 'movimentacoes');
+      if (String(params.escopo || '').trim().toLowerCase() === 'admin') {
+        return handleAdminListMovimentacoes_(params, usuario);
+      }
+      const requestAccessError = validateRequestAccess_(usuario, 'movimentacoes');
       if (requestAccessError) return requestAccessError;
       if (acao === 'get' || acao === 'read') {
-        return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, membro);
+        return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, usuario);
       }
-      return handleListMovimentacoes_(params, membro);
+      return handleListMovimentacoes_(params, usuario);
     }
 
     return jsonResponse_({
@@ -116,69 +122,73 @@ function doPost(e) {
       }, 403);
     }
 
-    const membro = authenticateMemberByToken_(token);
-    if (!membro) {
+    const usuario = authenticateMemberByToken_(token);
+    if (!usuario) {
       return jsonResponse_({
         ok: false,
         error: 'Acesso negado: Access Token inválido ou não informado.'
       }, 401);
     }
 
-    const membroNome = String(membro['Nome'] || '').trim();
+    const usuarioNome = String(usuario['Nome'] || '').trim();
 
     if (recurso === 'pedido' || recurso === 'pedidos') {
-      const requestAccessError = validateRequestAccess_(membro, 'pedidos');
+      const requestAccessError = validateRequestAccess_(usuario, 'pedidos');
       if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
         return withRequestMutationLock_(function() {
           return Array.isArray(body.items)
-            ? handleCreatePedidos_(body, membroNome)
-            : handleCreatePedido_(body, membroNome);
+            ? handleCreatePedidos_(body, usuarioNome)
+            : handleCreatePedido_(body, usuarioNome);
         });
       }
       if (acao === 'update' || acao === 'edit') {
         return withRequestMutationLock_(function() {
-          return handleUpdatePedido_(body, membroNome);
+          return handleUpdatePedido_(body, usuarioNome);
         });
       }
       if (acao === 'delete' || acao === 'remove') {
         return withRequestMutationLock_(function() {
           return Array.isArray(body.rows)
-            ? handleDeletePedidos_(body, membroNome)
-            : handleDeletePedido_(body, membroNome);
+            ? handleDeletePedidos_(body, usuarioNome)
+            : handleDeletePedido_(body, usuarioNome);
         });
       }
       throw new Error('Ação inválida para pedidos: ' + acao + '. Use create, update ou delete.');
     }
 
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
-      const requestAccessError = validateRequestAccess_(membro, 'movimentacoes');
+      const requestAccessError = validateRequestAccess_(usuario, 'movimentacoes');
       if (requestAccessError) return requestAccessError;
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
         return withRequestMutationLock_(function() {
           return Array.isArray(body.items)
-            ? handleCreateMovimentacoes_(body, membroNome)
-            : handleCreateMovimentacao_(body, membroNome);
+            ? handleCreateMovimentacoes_(body, usuarioNome)
+            : handleCreateMovimentacao_(body, usuarioNome);
         });
       }
       if (acao === 'update' || acao === 'edit') {
         return withRequestMutationLock_(function() {
-          return handleUpdateMovimentacao_(body, membroNome);
+          return handleUpdateMovimentacao_(body, usuarioNome);
         });
       }
       if (acao === 'delete' || acao === 'remove') {
         return withRequestMutationLock_(function() {
           return Array.isArray(body.rows)
-            ? handleDeleteMovimentacoes_(body, membroNome)
-            : handleDeleteMovimentacao_(body, membroNome);
+            ? handleDeleteMovimentacoes_(body, usuarioNome)
+            : handleDeleteMovimentacao_(body, usuarioNome);
         });
       }
       throw new Error('Ação inválida para movimentacoes: ' + acao + '. Use create, update ou delete.');
     }
 
+    if (recurso === 'admin') {
+      return handleAdminAction_(body, usuario);
+    }
+
     return jsonResponse_({
       ok: false,
-      error: 'Recurso POST desconhecido. Use "pedidos" ou "movimentacoes".'
+      error: 'Recurso POST desconhecido. Use "pedidos", "movimentacoes" ou "admin".'
     }, 400);
 
   } catch (err) {
@@ -190,14 +200,16 @@ function doPost(e) {
 }
 
 // ============================================================================
-// ESCALA (LEITURA CONDICIONADA À COLUNA 'Suporte' DE 'Membros')
+// ESCALA (LEITURA CONDICIONADA À COLUNA 'Escalado' DE 'Usuarios')
 // ============================================================================
 
-function handleGetEscala_(params, membro) {
+function handleGetEscala_(params, usuario) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
   const dataFiltro = params.data ? normalizeDate_(params.data) : null;
   const tipoFiltro = params.tipo ? String(params.tipo).trim().toLowerCase() : null;
-  const isSuporte = isTruthy_(membro['Suporte']);
+  const isAdmin = isTruthy_(usuario['Admin']);
+  const isEscalado = isTruthy_(usuario['Escalado']);
+  const showNames = isAdmin || isEscalado;
 
   const slotCols = ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'];
 
@@ -216,11 +228,15 @@ function handleGetEscala_(params, membro) {
         .map(col => String(r[col] || '').trim())
         .filter(val => val !== '');
 
-      if (isSuporte) {
+      if (showNames) {
         return {
           row: item.row,
           Tipo: tipo,
           Data: dataFmt,
+          'Mulher 1': String(r['Mulher 1'] || '').trim(),
+          'Mulher 2': String(r['Mulher 2'] || '').trim(),
+          'Homem 1': String(r['Homem 1'] || '').trim(),
+          'Homem 2': String(r['Homem 2'] || '').trim(),
           quantidade_nomes: nomesPreenchidos.length
         };
       }
@@ -229,10 +245,6 @@ function handleGetEscala_(params, membro) {
         row: item.row,
         Tipo: tipo,
         Data: dataFmt,
-        'Mulher 1': String(r['Mulher 1'] || '').trim(),
-        'Mulher 2': String(r['Mulher 2'] || '').trim(),
-        'Homem 1': String(r['Homem 1'] || '').trim(),
-        'Homem 2': String(r['Homem 2'] || '').trim(),
         quantidade_nomes: nomesPreenchidos.length
       };
     });
@@ -240,8 +252,9 @@ function handleGetEscala_(params, membro) {
   return jsonResponse_({
     ok: true,
     recurso: 'escala',
-    membro: membro['Nome'],
-    suporte: isSuporte,
+    usuario: usuario['Nome'],
+    escalado: isEscalado,
+    admin: isAdmin,
     count: filtered.length,
     data: filtered
   }, 200);
@@ -251,19 +264,23 @@ function handleGetEscala_(params, membro) {
 // PEDIDOS (CRUD) - Owner-scoped
 // ============================================================================
 
-function handleListPedidos_(params, membro) {
+function handleListPedidos_(params, usuario) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.PEDIDOS);
-  const ownerName = normalizeOwnerName_(membro['Nome']);
+  const isAdmin = getUsuarioRole_(usuario) === 'admin';
+  const ownerName = normalizeOwnerName_(usuario['Nome']);
   const requerenteFiltro = params.requerente ? normalizeOwnerName_(params.requerente) : null;
   const dataFiltro = params.data ? normalizeDate_(params.data) : null;
 
   const filtered = rows
     .filter(item => {
       const r = item.data;
-      // The authenticated member is always the owner filter. A client-supplied
-      // requerente may narrow the result but can never widen it.
-      if (normalizeOwnerName_(r['Requerente']) !== ownerName) return false;
-      if (requerenteFiltro && normalizeOwnerName_(r['Requerente']) !== requerenteFiltro) {
+      // Admin can list all pedidos. Regular users are always owner-filtered.
+      if (!isAdmin) {
+        if (normalizeOwnerName_(r['Requerente']) !== ownerName) return false;
+        if (requerenteFiltro && normalizeOwnerName_(r['Requerente']) !== requerenteFiltro) {
+          return false;
+        }
+      } else if (requerenteFiltro && normalizeOwnerName_(r['Requerente']) !== requerenteFiltro) {
         return false;
       }
       if (dataFiltro && normalizeDate_(r['Data']) !== dataFiltro) {
@@ -277,16 +294,17 @@ function handleListPedidos_(params, membro) {
     ok: true,
     recurso: 'pedidos',
     acao: 'list',
-    membro: membro['Nome'],
+    usuario: usuario['Nome'],
+    admin: getUsuarioRole_(usuario) === 'admin',
     count: filtered.length,
     data: filtered
   }, 200);
 }
 
-function handleCreatePedido_(body, membroNome) {
+function handleCreatePedido_(body, usuarioNome) {
   // Owner is derived from authenticated member - ignore client-supplied Requerente.
   const pedido = validateAndNormalizePedidoPayload_(
-    Object.assign({}, body, { Requerente: membroNome }),
+    Object.assign({}, body, { Requerente: usuarioNome }),
     null
   );
 
@@ -311,18 +329,18 @@ function handleCreatePedido_(body, membroNome) {
     recurso: 'pedidos',
     acao: 'create',
     message: 'Pedido criado com sucesso na aba Pedidos.',
-    membro: membroNome,
+    usuario: usuarioNome,
     item: Object.assign({ row: insertedRow }, pedido)
   }, 201);
 }
 
-function handleCreatePedidos_(body, membroNome) {
+function handleCreatePedidos_(body, usuarioNome) {
   const items = normalizeBatchItems_(body.items);
   if (items.length === 0) throw new Error('Campo "items" deve conter ao menos um pedido.');
 
   const pedidos = items.map(function(item) {
     return validateAndNormalizePedidoPayload_(
-      Object.assign({}, item, { Requerente: membroNome }),
+      Object.assign({}, item, { Requerente: usuarioNome }),
       null
     );
   });
@@ -355,13 +373,13 @@ function handleCreatePedidos_(body, membroNome) {
     recurso: 'pedidos',
     acao: 'create',
     message: createdItems.length + ' pedido(s) criado(s) com sucesso na aba Pedidos.',
-    membro: membroNome,
+    usuario: usuarioNome,
     count: createdItems.length,
     items: createdItems
   }, 201);
 }
 
-function handleUpdatePedido_(body, membroNome) {
+function handleUpdatePedido_(body, usuarioNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para atualizar um pedido.');
@@ -375,7 +393,7 @@ function handleUpdatePedido_(body, membroNome) {
 
   // Owner check: only the requester can update
   const existingRequerente = String(existingObj['Requerente'] || '').trim();
-  if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+  if (existingRequerente.toLowerCase() !== usuarioNome.toLowerCase()) {
     return jsonResponse_({
       ok: false,
       error: 'Acesso negado: você só pode editar seus próprios pedidos.',
@@ -383,9 +401,9 @@ function handleUpdatePedido_(body, membroNome) {
     }, 403);
   }
 
-  const mergedInput = Object.assign({}, existingObj, body, { Requerente: membroNome });
+  const mergedInput = Object.assign({}, existingObj, body, { Requerente: usuarioNome });
   const pedidoAtualizado = validateAndNormalizePedidoPayload_(mergedInput, existingObj);
-  pedidoAtualizado.Requerente = membroNome; // Ensure owner cannot be changed
+  pedidoAtualizado.Requerente = usuarioNome; // Ensure owner cannot be changed
 
   writeObjectToRow_(sheet, rowNum, {
     'Data': pedidoAtualizado.Data,
@@ -401,12 +419,12 @@ function handleUpdatePedido_(body, membroNome) {
     recurso: 'pedidos',
     acao: 'update',
     message: 'Pedido atualizado com sucesso na aba Pedidos.',
-    membro: membroNome,
+    usuario: usuarioNome,
     item: Object.assign({ row: rowNum }, pedidoAtualizado)
   }, 200);
 }
 
-function handleDeletePedido_(body, membroNome) {
+function handleDeletePedido_(body, usuarioNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para excluir um pedido.');
@@ -420,7 +438,7 @@ function handleDeletePedido_(body, membroNome) {
 
   // Owner check: only the requester can delete
   const existingRequerente = String(existingObj['Requerente'] || '').trim();
-  if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+  if (existingRequerente.toLowerCase() !== usuarioNome.toLowerCase()) {
     return jsonResponse_({
       ok: false,
       error: 'Acesso negado: você só pode excluir seus próprios pedidos.',
@@ -435,13 +453,13 @@ function handleDeletePedido_(body, membroNome) {
     recurso: 'pedidos',
     acao: 'delete',
     message: 'Pedido removido com sucesso da aba Pedidos.',
-    membro: membroNome,
+    usuario: usuarioNome,
     deletedRow: rowNum,
     item: existingObj
   }, 200);
 }
 
-function handleDeletePedidos_(body, membroNome) {
+function handleDeletePedidos_(body, usuarioNome) {
   const rows = normalizeBatchRows_(body.rows);
   const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
   const items = [];
@@ -453,7 +471,7 @@ function handleDeletePedidos_(body, membroNome) {
       throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
     }
     const existingRequerente = String(existingObj['Requerente'] || '').trim();
-    if (existingRequerente.toLowerCase() !== membroNome.toLowerCase()) {
+    if (existingRequerente.toLowerCase() !== usuarioNome.toLowerCase()) {
       return jsonResponse_({
         ok: false,
         error: 'Acesso negado: você só pode excluir seus próprios pedidos.',
@@ -473,7 +491,7 @@ function handleDeletePedidos_(body, membroNome) {
     recurso: 'pedidos',
     acao: 'delete',
     message: rows.length + ' pedido(s) removido(s) com sucesso da aba Pedidos.',
-    membro: membroNome,
+    usuario: usuarioNome,
     deletedRows: rows,
     items: items
   }, 200);
@@ -527,9 +545,10 @@ function validateAndNormalizePedidoPayload_(source, fallback) {
 // MOVIMENTAÇÕES (CRUD) - Owner-scoped + Composite References
 // ============================================================================
 
-function handleListMovimentacoes_(params, membro) {
+function handleListMovimentacoes_(params, usuario) {
   const rows = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES);
-  const ownerName = normalizeOwnerName_(membro['Nome']);
+  const isAdmin = getUsuarioRole_(usuario) === 'admin';
+  const ownerName = normalizeOwnerName_(usuario['Nome']);
   const nomeFiltro = params.nome ? normalizeOwnerName_(params.nome) : null;
   const origemFiltro = params.origem ? String(params.origem).trim() : null;
   const destinoFiltro = params.destino ? String(params.destino).trim() : null;
@@ -537,9 +556,13 @@ function handleListMovimentacoes_(params, membro) {
   const filtered = rows
     .filter(item => {
       const r = item.data;
-      // Always scope the pending queue to the authenticated member.
-      if (normalizeOwnerName_(r['Nome']) !== ownerName) return false;
-      if (nomeFiltro && normalizeOwnerName_(r['Nome']) !== nomeFiltro) return false;
+      // Admin can list all movimentacoes. Regular users are always owner-filtered.
+      if (!isAdmin) {
+        if (normalizeOwnerName_(r['Nome']) !== ownerName) return false;
+        if (nomeFiltro && normalizeOwnerName_(r['Nome']) !== nomeFiltro) return false;
+      } else if (nomeFiltro && normalizeOwnerName_(r['Nome']) !== nomeFiltro) {
+        return false;
+      }
       if (origemFiltro && String(r['Origem'] || '').trim() !== origemFiltro) return false;
       if (destinoFiltro && String(r['Destino'] || '').trim() !== destinoFiltro) return false;
       return true;
@@ -550,16 +573,17 @@ function handleListMovimentacoes_(params, membro) {
     ok: true,
     recurso: 'movimentacoes',
     acao: 'list',
-    membro: membro['Nome'],
+    usuario: usuario['Nome'],
+    admin: getUsuarioRole_(usuario) === 'admin',
     count: filtered.length,
     data: filtered
   }, 200);
 }
 
-function handleCreateMovimentacao_(body, membroNome) {
+function handleCreateMovimentacao_(body, usuarioNome) {
   // Owner is derived from authenticated member
-  const mov = validateAndNormalizeMovimentacaoPayload_(body, membroNome, null);
-  mov.Nome = membroNome;
+  const mov = validateAndNormalizeMovimentacaoPayload_(body, usuarioNome, null);
+  mov.Nome = usuarioNome;
 
   const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
   const headers = getSheetHeaders_(sheet);
@@ -579,18 +603,18 @@ function handleCreateMovimentacao_(body, membroNome) {
     recurso: 'movimentacoes',
     acao: 'create',
     message: 'Movimentação criada com sucesso na aba Movimentações.',
-    solicitadoPor: membroNome,
+    solicitadoPor: usuarioNome,
     item: Object.assign({ row: insertedRow }, mov)
   }, 201);
 }
 
-function handleCreateMovimentacoes_(body, membroNome) {
+function handleCreateMovimentacoes_(body, usuarioNome) {
   const items = normalizeBatchItems_(body.items);
   if (items.length === 0) throw new Error('Campo "items" deve conter ao menos uma movimentação.');
 
   const movimentos = items.map(function(item) {
-    const mov = validateAndNormalizeMovimentacaoPayload_(item, membroNome, null);
-    mov.Nome = membroNome;
+    const mov = validateAndNormalizeMovimentacaoPayload_(item, usuarioNome, null);
+    mov.Nome = usuarioNome;
     return mov;
   });
 
@@ -619,13 +643,13 @@ function handleCreateMovimentacoes_(body, membroNome) {
     recurso: 'movimentacoes',
     acao: 'create',
     message: createdItems.length + ' movimentação(ões) criada(s) com sucesso na aba Movimentações.',
-    solicitadoPor: membroNome,
+    solicitadoPor: usuarioNome,
     count: createdItems.length,
     items: createdItems
   }, 201);
 }
 
-function handleUpdateMovimentacao_(body, membroNome) {
+function handleUpdateMovimentacao_(body, usuarioNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para atualizar uma movimentação.');
@@ -639,7 +663,7 @@ function handleUpdateMovimentacao_(body, membroNome) {
 
   // Owner check: only the owner can update
   const existingNome = String(existingObj['Nome'] || '').trim();
-  if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+  if (existingNome.toLowerCase() !== usuarioNome.toLowerCase()) {
     return jsonResponse_({
       ok: false,
       error: 'Acesso negado: você só pode editar suas próprias movimentações.',
@@ -648,8 +672,8 @@ function handleUpdateMovimentacao_(body, membroNome) {
   }
 
   const mergedInput = Object.assign({}, existingObj, body);
-  const movAtualizada = validateAndNormalizeMovimentacaoPayload_(mergedInput, membroNome, existingObj);
-  movAtualizada.Nome = membroNome; // Ensure owner cannot be changed
+  const movAtualizada = validateAndNormalizeMovimentacaoPayload_(mergedInput, usuarioNome, existingObj);
+  movAtualizada.Nome = usuarioNome; // Ensure owner cannot be changed
 
   writeObjectToRow_(sheet, rowNum, {
     'Nome': movAtualizada.Nome,
@@ -662,12 +686,12 @@ function handleUpdateMovimentacao_(body, membroNome) {
     recurso: 'movimentacoes',
     acao: 'update',
     message: 'Movimentação atualizada com sucesso na aba Movimentações.',
-    solicitadoPor: membroNome,
+    solicitadoPor: usuarioNome,
     item: Object.assign({ row: rowNum }, movAtualizada)
   }, 200);
 }
 
-function handleDeleteMovimentacao_(body, membroNome) {
+function handleDeleteMovimentacao_(body, usuarioNome) {
   const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
   if (!rowNum) {
     throw new Error('Campo "row" (número da linha >= 2) é obrigatório para excluir uma movimentação.');
@@ -681,7 +705,7 @@ function handleDeleteMovimentacao_(body, membroNome) {
 
   // Owner check: only the owner can delete
   const existingNome = String(existingObj['Nome'] || '').trim();
-  if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+  if (existingNome.toLowerCase() !== usuarioNome.toLowerCase()) {
     return jsonResponse_({
       ok: false,
       error: 'Acesso negado: você só pode excluir suas próprias movimentações.',
@@ -696,13 +720,13 @@ function handleDeleteMovimentacao_(body, membroNome) {
     recurso: 'movimentacoes',
     acao: 'delete',
     message: 'Movimentação removida com sucesso da aba Movimentações.',
-    membro: membroNome,
+    usuario: usuarioNome,
     deletedRow: rowNum,
     item: existingObj
   }, 200);
 }
 
-function handleDeleteMovimentacoes_(body, membroNome) {
+function handleDeleteMovimentacoes_(body, usuarioNome) {
   const rows = normalizeBatchRows_(body.rows);
   const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
   const items = [];
@@ -714,7 +738,7 @@ function handleDeleteMovimentacoes_(body, membroNome) {
       throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
     }
     const existingNome = String(existingObj['Nome'] || '').trim();
-    if (existingNome.toLowerCase() !== membroNome.toLowerCase()) {
+    if (existingNome.toLowerCase() !== usuarioNome.toLowerCase()) {
       return jsonResponse_({
         ok: false,
         error: 'Acesso negado: você só pode excluir suas próprias movimentações.',
@@ -733,7 +757,7 @@ function handleDeleteMovimentacoes_(body, membroNome) {
     recurso: 'movimentacoes',
     acao: 'delete',
     message: rows.length + ' movimentação(ões) removida(s) com sucesso da aba Movimentações.',
-    membro: membroNome,
+    usuario: usuarioNome,
     deletedRows: rows,
     items: items
   }, 200);
@@ -744,11 +768,11 @@ function handleDeleteMovimentacoes_(body, membroNome) {
  * Supports composite references: "Tipo:YYYY-MM-DD" for Origem and Destino.
  * Validates that Origem references an assignment belonging to the authenticated member.
  */
-function validateAndNormalizeMovimentacaoPayload_(source, membroAutenticado, fallback) {
+function validateAndNormalizeMovimentacaoPayload_(source, usuarioAutenticado, fallback) {
   const fb = fallback || {};
   // Never authorize an origin based on a client-supplied name.
-  const nome = String(membroAutenticado || '').trim();
-  if (!nome) throw new Error('Membro autenticado sem Nome válido.');
+  const nome = String(usuarioAutenticado || '').trim();
+  if (!nome) throw new Error('Usuario autenticado sem Nome válido.');
 
   const origemRaw = source.Origem !== undefined ? source.Origem : (source.origem !== undefined ? source.origem : fb['Origem']);
   const destinoRaw = source.Destino !== undefined ? source.Destino : (source.destino !== undefined ? source.destino : fb['Destino']);
@@ -814,11 +838,11 @@ function scheduleRefExists_(ref) {
  * Validates that the authenticated member is assigned to the given schedule reference.
  * Checks all four slots (Mulher 1, Mulher 2, Homem 1, Homem 2).
  */
-function validateOrigemOwnership_(ref, membroNome) {
+function validateOrigemOwnership_(ref, usuarioNome) {
   const matchingRows = getScheduleRowsByRef_(ref);
   if (matchingRows.length !== 1) return false;
 
-  const lowerNome = String(membroNome || '').trim().toLowerCase();
+  const lowerNome = String(usuarioNome || '').trim().toLowerCase();
   const r = matchingRows[0].data;
   const slots = [
     r['Mulher 1'], r['Mulher 2'],
@@ -845,7 +869,7 @@ function getScheduleRowsByRef_(ref) {
 // OPERAÇÕES GENÉRICAS POR LINHA (GET BY ROW)
 // ============================================================================
 
-function handleGetByRow_(sheetName, recursoNome, params, membro) {
+function handleGetByRow_(sheetName, recursoNome, params, usuario) {
   const rowNum = parseRowNumber_(params.row || params.id);
   if (!rowNum) {
     throw new Error('Parâmetro "row" (número da linha >= 2) é obrigatório para acao=get.');
@@ -860,7 +884,8 @@ function handleGetByRow_(sheetName, recursoNome, params, membro) {
   const ownerField = sheetName === SHEETS_API.PEDIDOS
     ? 'Requerente'
     : (sheetName === SHEETS_API.MOVIMENTACOES ? 'Nome' : null);
-  if (ownerField && normalizeOwnerName_(obj[ownerField]) !== normalizeOwnerName_(membro['Nome'])) {
+  const isAdmin = getUsuarioRole_(usuario) === 'admin';
+  if (!isAdmin && ownerField && normalizeOwnerName_(obj[ownerField]) !== normalizeOwnerName_(usuario['Nome'])) {
     // Keep the response generic so callers cannot use row lookup to enumerate
     // another member's pending requests.
     return jsonResponse_({
@@ -874,9 +899,232 @@ function handleGetByRow_(sheetName, recursoNome, params, membro) {
     ok: true,
     recurso: recursoNome,
     acao: 'get',
-    membro: membro['Nome'],
+    usuario: usuario['Nome'],
+    admin: getUsuarioRole_(usuario) === 'admin',
     item: Object.assign({ row: rowNum }, obj)
   }, 200);
+}
+
+// ============================================================================
+// ADMIN (LISTAGEM GLOBAL + APROVAÇÃO/REJEIÇÃO)
+// ============================================================================
+
+function requireAdmin_(usuario) {
+  if (getUsuarioRole_(usuario) !== 'admin') {
+    return jsonResponse_({
+      ok: false,
+      error: 'Acesso negado: recurso restrito a administradores.',
+      code: 'ADMIN_REQUIRED'
+    }, 403);
+  }
+  return null;
+}
+
+function handleAdminListPedidos_(params, usuario) {
+  const denied = requireAdmin_(usuario);
+  if (denied) return denied;
+  return handleListPedidos_(params, usuario);
+}
+
+function handleAdminListMovimentacoes_(params, usuario) {
+  const denied = requireAdmin_(usuario);
+  if (denied) return denied;
+  return handleListMovimentacoes_(params, usuario);
+}
+
+function handleAdminAction_(body, usuario) {
+  const denied = requireAdmin_(usuario);
+  if (denied) return denied;
+  const acao = String(body.acao || body.action || '').trim().toLowerCase();
+  return withRequestMutationLock_(function() {
+    if (acao === 'approve_pedido' || acao === 'approve_pedidos') return handleAdminApprovePedido_(body);
+    if (acao === 'reject_pedido' || acao === 'reject_pedidos') return handleAdminRejectPedido_(body);
+    if (acao === 'approve_movimentacao' || acao === 'approve_movimentacoes') return handleAdminApproveMovimentacao_(body);
+    if (acao === 'reject_movimentacao' || acao === 'reject_movimentacoes') return handleAdminRejectMovimentacao_(body);
+    return jsonResponse_({
+      ok: false,
+      error: 'Ação admin inválida: ' + acao + '.'
+    }, 400);
+  });
+}
+
+function handleAdminApprovePedido_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para aprovar pedido.');
+  const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
+  const existing = readSingleRowAsObject_(sheet, rowNum);
+  if (!existing) throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
+
+  // Pedido não altera Escala automaticamente; aprovação = remove da fila após processamento admin.
+  sheet.deleteRow(rowNum);
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'approve_pedido',
+    deletedRow: rowNum,
+    item: existing
+  }, 200);
+}
+
+function handleAdminRejectPedido_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para rejeitar pedido.');
+  const sheet = getRequiredSheet_(SHEETS_API.PEDIDOS);
+  const existing = readSingleRowAsObject_(sheet, rowNum);
+  if (!existing) throw new Error('Pedido na linha ' + rowNum + ' não encontrado.');
+  sheet.deleteRow(rowNum);
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'reject_pedido',
+    deletedRow: rowNum,
+    item: existing
+  }, 200);
+}
+
+function handleAdminRejectMovimentacao_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para rejeitar movimentação.');
+  const sheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const existing = readSingleRowAsObject_(sheet, rowNum);
+  if (!existing) throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
+  sheet.deleteRow(rowNum);
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'reject_movimentacao',
+    deletedRow: rowNum,
+    item: existing
+  }, 200);
+}
+
+function handleAdminApproveMovimentacao_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para aprovar movimentação.');
+
+  const movSheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const mov = readSingleRowAsObject_(movSheet, rowNum);
+  if (!mov) throw new Error('Movimentação na linha ' + rowNum + ' não encontrada.');
+
+  const nome = String(mov['Nome'] || '').trim();
+  const origemRef = parseScheduleRef_(mov['Origem']);
+  const destinoRef = parseScheduleRef_(mov['Destino']);
+  if (!nome || !origemRef || !destinoRef) {
+    throw new Error('Movimentação inválida: Nome/Origem/Destino ausentes ou malformados.');
+  }
+
+  const escalaSheet = getRequiredSheet_(SHEETS_API.ESCALA);
+  const origemRows = getScheduleRowsByRefFromSheet_(escalaSheet, origemRef);
+  const destinoRows = getScheduleRowsByRefFromSheet_(escalaSheet, destinoRef);
+  if (origemRows.length !== 1) throw new Error('Origem não encontrada ou ambígua na Escala.');
+  if (destinoRows.length !== 1) throw new Error('Destino não encontrado ou ambíguo na Escala.');
+
+  const origemRowNum = origemRows[0].row;
+  const destinoRowNum = destinoRows[0].row;
+  const origemObj = origemRows[0].data;
+  const destinoObj = destinoRows[0].data;
+  const slotCols = ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'];
+  const lowerNome = nome.toLowerCase();
+  const origemSlot = slotCols.find(function(col) {
+    return String(origemObj[col] || '').trim().toLowerCase() === lowerNome;
+  });
+  if (!origemSlot) {
+    throw new Error('O solicitante não está mais escalado na origem informada.');
+  }
+
+  // Aplica troca na Escala: move o solicitante para o destino.
+  // Se houver alguém no destino no mesmo slot, troca (swap). Caso contrário,
+  // coloca no primeiro slot vazio do mesmo gênero quando possível, senão no slot da origem.
+  const sexoSolicitante = getUsuarioSexoByNome_(nome);
+  const destinoSlot = pickDestinoSlot_(destinoObj, origemSlot, sexoSolicitante);
+  const destinoOcupante = String(destinoObj[destinoSlot] || '').trim();
+
+  const origemUpdate = {};
+  origemUpdate[origemSlot] = destinoOcupante; // swap or empty
+  const destinoUpdate = {};
+  destinoUpdate[destinoSlot] = nome;
+
+  writeObjectToRow_(escalaSheet, origemRowNum, origemUpdate);
+  if (destinoRowNum !== origemRowNum) {
+    // refresh destination row object not needed; write only target slot
+    writeObjectToRow_(escalaSheet, destinoRowNum, destinoUpdate);
+  } else {
+    // same row (should not happen due to validation) - merge
+    writeObjectToRow_(escalaSheet, destinoRowNum, Object.assign({}, origemUpdate, destinoUpdate));
+  }
+
+  // Remove a movimentação aprovada e as demais opções do mesmo usuário/origem.
+  const allMovs = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES);
+  const sameGroupRows = allMovs
+    .filter(function(item) {
+      return normalizeOwnerName_(item.data['Nome']) === normalizeOwnerName_(nome) &&
+        String(item.data['Origem'] || '').trim() === String(mov['Origem'] || '').trim();
+    })
+    .map(function(item) { return item.row; });
+  const rowsToDelete = Array.from(new Set(sameGroupRows.concat([rowNum]))).sort(function(a,b){ return b-a; });
+  rowsToDelete.forEach(function(r) { movSheet.deleteRow(r); });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'approve_movimentacao',
+    message: 'Movimentação aprovada e escala atualizada.',
+    deletedRows: rowsToDelete.slice().sort(function(a,b){ return a-b; }),
+    applied: {
+      nome: nome,
+      origem: String(mov['Origem'] || '').trim(),
+      destino: String(mov['Destino'] || '').trim(),
+      origemSlot: origemSlot,
+      destinoSlot: destinoSlot,
+      swappedWith: destinoOcupante || null
+    }
+  }, 200);
+}
+
+function getScheduleRowsByRefFromSheet_(sheet, ref) {
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) return [];
+  const headers = values[0].map(function(h) { return String(h || '').trim(); });
+  const result = [];
+  for (let r = 1; r < values.length; r++) {
+    const row = values[r];
+    const hasContent = row.some(function(cell) { return cell !== '' && cell !== null && cell !== undefined; });
+    if (!hasContent) continue;
+    const obj = {};
+    for (let c = 0; c < headers.length; c++) {
+      if (headers[c]) {
+        const val = row[c];
+        obj[headers[c]] = Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())
+          ? normalizeDate_(val)
+          : val;
+      }
+    }
+    if (String(obj['Tipo'] || '').trim() === ref.Tipo && normalizeDate_(obj['Data']) === ref.Data) {
+      result.push({ row: r + 1, data: obj });
+    }
+  }
+  return result;
+}
+
+function getUsuarioSexoByNome_(nome) {
+  const target = normalizeOwnerName_(nome);
+  const rows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS);
+  const match = rows.find(function(item) {
+    return !isTruthy_(item.data['Desativado']) && normalizeOwnerName_(item.data['Nome']) === target;
+  });
+  return match ? String(match.data['Sexo'] || '').trim().toLowerCase() : '';
+}
+
+function pickDestinoSlot_(destinoObj, origemSlot, sexo) {
+  const isFemale = sexo === 'feminino' || sexo === 'f';
+  const isMale = sexo === 'masculino' || sexo === 'm';
+  const preferredGroup = isFemale ? ['Mulher 1', 'Mulher 2'] : (isMale ? ['Homem 1', 'Homem 2'] : [origemSlot]);
+  // Prefer same slot name when compatible, then an empty slot in same gender group, then same slot/gender swap.
+  if (preferredGroup.indexOf(origemSlot) >= 0) return origemSlot;
+  for (let i = 0; i < preferredGroup.length; i++) {
+    if (!String(destinoObj[preferredGroup[i]] || '').trim()) return preferredGroup[i];
+  }
+  return preferredGroup[0] || origemSlot;
 }
 
 // ============================================================================
@@ -911,11 +1159,11 @@ function authenticateMemberByToken_(token) {
   const cleanToken = String(token || '').trim();
   if (!cleanToken) return null;
 
-  const matches = readSheetWithRowNumbers_(SHEETS_API.MEMBROS)
+  const matches = readSheetWithRowNumbers_(SHEETS_API.USUARIOS)
     .filter(item => {
-      const membro = item.data;
-      if (isTruthy_(membro['Desativado'])) return false;
-      return String(membro['Access Token'] || '').trim() === cleanToken;
+      const usuario = item.data;
+      if (isTruthy_(usuario['Desativado'])) return false;
+      return String(usuario['Access Token'] || '').trim() === cleanToken;
     });
 
   // Tokens duplicados tornam a identidade ambígua; falhe fechado.
@@ -923,7 +1171,7 @@ function authenticateMemberByToken_(token) {
 }
 
 /**
- * Rotaciona o token atual do membro autenticado.
+ * Rotaciona o token atual do usuario autenticado.
  *
  * A antiga credencial deixa de funcionar imediatamente em todos os recursos,
  * exceto nesta rota por até cinco minutos. Essa exceção permite repetir um
@@ -961,7 +1209,7 @@ function handleRotateAccessToken_(presentedToken) {
     if (resolution.ambiguous) {
       return jsonResponse_({
         ok: false,
-        error: 'Access Token duplicado na aba Membros; solicite correção ao administrador.',
+        error: 'Access Token duplicado na aba Usuarios; solicite correção ao administrador.',
         code: 'DUPLICATE_ACCESS_TOKEN'
       }, 409);
     }
@@ -978,13 +1226,13 @@ function handleRotateAccessToken_(presentedToken) {
       }, 200);
     }
 
-    const sheet = getRequiredSheet_(SHEETS_API.MEMBROS);
+    const sheet = getRequiredSheet_(SHEETS_API.USUARIOS);
     const headers = getSheetHeaders_(sheet);
     const tokenColumnIndex = headers.indexOf('Access Token');
     if (tokenColumnIndex < 0) {
       return jsonResponse_({
         ok: false,
-        error: 'A coluna "Access Token" não foi encontrada na aba Membros.'
+        error: 'A coluna "Access Token" não foi encontrada na aba Usuarios.'
       }, 500);
     }
 
@@ -1028,7 +1276,7 @@ function handleRotateAccessToken_(presentedToken) {
  * Um token antigo só é aceito aqui, exclusivamente para repetir a rotação.
  */
 function resolveTokenForRotation_(presentedToken) {
-  const rows = readSheetWithRowNumbers_(SHEETS_API.MEMBROS);
+  const rows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS);
   const membersByToken = Object.create(null);
 
   rows.forEach(item => {
@@ -1141,12 +1389,19 @@ function normalizeBatchRows_(rows) {
 
 /**
  * Enforces the role boundary and unique owner-name requirement for request
- * resources. The current sheet schema uses Membros.Nome as request ownership,
+ * resources. The current sheet schema uses Usuarios.Nome as request ownership,
  * so duplicate active names are ambiguous and fail closed.
  */
-function validateRequestAccess_(membro, recurso) {
-  const isSupport = isTruthy_(membro['Suporte']);
-  const roleAllowed = recurso === 'pedidos' ? isSupport : !isSupport;
+function getUsuarioRole_(usuario) {
+  if (isTruthy_(usuario['Admin'])) return 'admin';
+  return isTruthy_(usuario['Escalado']) ? 'member' : 'support';
+}
+
+function validateRequestAccess_(usuario, recurso) {
+  const role = getUsuarioRole_(usuario);
+  const roleAllowed = role === 'admin'
+    ? false
+    : (recurso === 'pedidos' ? role === 'support' : role === 'member');
   if (!roleAllowed) {
     return jsonResponse_({
       ok: false,
@@ -1155,16 +1410,16 @@ function validateRequestAccess_(membro, recurso) {
     }, 403);
   }
 
-  const ownerName = normalizeOwnerName_(membro['Nome']);
+  const ownerName = normalizeOwnerName_(usuario['Nome']);
   if (!ownerName) {
     return jsonResponse_({
       ok: false,
-      error: 'O membro autenticado não possui um Nome válido.',
+      error: 'O usuário autenticado não possui um Nome válido.',
       code: 'MEMBER_NAME_MISSING'
     }, 409);
   }
 
-  const matchingNames = readSheetWithRowNumbers_(SHEETS_API.MEMBROS)
+  const matchingNames = readSheetWithRowNumbers_(SHEETS_API.USUARIOS)
     .filter(item => {
       const candidate = item.data;
       return !isTruthy_(candidate['Desativado']) &&
@@ -1174,7 +1429,7 @@ function validateRequestAccess_(membro, recurso) {
   if (matchingNames.length !== 1) {
     return jsonResponse_({
       ok: false,
-      error: 'Nome de membro duplicado ou ambíguo em Membros; solicite correção ao administrador.',
+      error: 'Nome de usuario duplicado ou ambíguo em Usuarios; solicite correção ao administrador.',
       code: 'AMBIGUOUS_MEMBER_NAME'
     }, 409);
   }

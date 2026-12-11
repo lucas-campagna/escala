@@ -2,16 +2,16 @@
   interface Props {
     open: boolean;
     className?: string;
-    onOpenChange?: (value: boolean) => void;
-    onClose?: () => void;
+    onOpenChange?: ((value: boolean) => void) | undefined;
+    onClose?: (() => void) | undefined;
   }
 
   const { 
     open, 
     className = '', 
-    onOpenChange, 
-    onClose 
-  } = $props();
+    onOpenChange = undefined, 
+    onClose = undefined
+  }: Props = $props();
   
   let overlayRef = $state<HTMLDivElement | undefined>();
   let contentRef = $state<HTMLDivElement | undefined>();

@@ -100,3 +100,50 @@ test('API date normalization uses the spreadsheet timezone for Date cells', () =
   );
   assert.equal(context.normalizeDate_('2027-01-03'), '2027-01-03');
 });
+
+
+test('gerarEscalaAnual appends below existing Escala rows without clearing', () => {
+  const context = loadAppsScriptFiles([
+    'appscript/constants.gs',
+    'appscript/gerar.gs',
+  ]);
+
+  const cleared = [];
+  const writes = [];
+  const escalaSheet = {
+    getLastRow() { return 3; },
+    getRange(row, col, rows, cols) {
+      return {
+        clearContent() { cleared.push([row, col, rows, cols]); },
+        setValues(values) { writes.push({ row, col, rows, cols, values }); }
+      };
+    }
+  };
+  const usuariosSheet = {};
+  const eventosSheet = {};
+  const ss = {
+    getSheetByName(name) {
+      if (name === 'Escala') return escalaSheet;
+      if (name === 'Usuarios') return usuariosSheet;
+      if (name === 'Eventos Padrões') return eventosSheet;
+      return null;
+    }
+  };
+
+  context.SpreadsheetApp = { getActiveSpreadsheet: () => ss };
+  context.getOrCreateSheet_ = () => escalaSheet;
+  context.readUsuariosDisponiveis_ = () => ([
+    { Nome: 'Ana', Sexo: 'Feminino', Escalado: true },
+    { Nome: 'Joao', Sexo: 'Masculino', Escalado: true },
+  ]);
+  context.readEventosPadroes_ = () => ([{ Nome: 'Culto', Mulheres: 1, Homens: 1, 'Ocorrência': 'semanal=4' }]);
+  context.buildDatasEventosAno_ = () => ([{ Tipo: 'Culto', Data: '2027-01-06', Mulheres: 1, Homens: 1 }]);
+  context.buildUnidadesDeEscala_ = () => ([]);
+  context.alocarEscalaComTimesEFrequencia_ = () => ([['Culto', '2027-01-06', 'Ana', '', 'Joao', '']]);
+
+  const result = context.gerarEscalaAnual(2027);
+  assert.equal(result.totalEventos, 1);
+  assert.deepEqual(cleared, []);
+  assert.equal(writes.length, 1);
+  assert.deepEqual([writes[0].row, writes[0].col, writes[0].rows, writes[0].cols], [4, 1, 1, 6]);
+});

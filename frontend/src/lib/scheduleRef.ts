@@ -68,7 +68,7 @@ export function formatScheduleRef(ref: string): string {
 export function getAvailableDestinos(
   escalaItems: EscalaItem[], 
   origemRef: string,
-  membroNome: string
+  usuarioNome: string
 ): ScheduleRef[] {
   const origem = parseScheduleRef(origemRef);
   if (!origem) return [];
@@ -80,7 +80,7 @@ export function getAvailableDestinos(
       
       // Exclude dates where member is already scheduled (any slot)
       const slots = [item['Mulher 1'], item['Mulher 2'], item['Homem 1'], item['Homem 2']];
-      if (slots.some(slot => slot?.trim().toLowerCase() === membroNome.toLowerCase())) {
+      if (slots.some(slot => slot?.trim().toLowerCase() === usuarioNome.toLowerCase())) {
         return false;
       }
       
@@ -95,11 +95,11 @@ export function getAvailableDestinos(
 export function validateOrigemOwnership(
   escalaItems: EscalaItem[],
   origemRef: string,
-  membroNome: string
+  usuarioNome: string
 ): boolean {
   const item = findEscalaByRef(escalaItems, origemRef);
   if (!item) return false;
   
   const slots = [item['Mulher 1'], item['Mulher 2'], item['Homem 1'], item['Homem 2']];
-  return slots.some(slot => slot?.trim().toLowerCase() === membroNome.toLowerCase());
+  return slots.some(slot => slot?.trim().toLowerCase() === usuarioNome.toLowerCase());
 }

@@ -4,6 +4,7 @@
   import LandingPage from './lib/components/views/LandingPage.svelte';
   import SupportView from './lib/components/views/SupportView.svelte';
   import MemberView from './lib/components/views/MemberView.svelte';
+  import AdminView from './lib/components/views/AdminView.svelte';
   import { appStore } from './lib/store.svelte';
 
   interface InstallPromptEvent extends Event {
@@ -90,8 +91,8 @@
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
 
-    if (!isStandaloneApp() && isIosDevice() && !installPromptWasDismissed()) {
-      showIosInstallInstructions = true;
+    if (!isStandaloneApp() && !installPromptWasDismissed()) {
+      showIosInstallInstructions = isIosDevice();
       showInstallPrompt = true;
     }
 
@@ -140,7 +141,7 @@
           </p>
         {:else}
           <p class="mt-1 text-sm text-muted-foreground">
-            Adicione o Escala à tela inicial para abrir como um aplicativo.
+            Use o menu do navegador para escolher “Instalar aplicativo” ou “Adicionar à tela inicial”.
           </p>
         {/if}
       </div>
@@ -192,7 +193,26 @@
 {:else}
   <div class="min-h-screen bg-background">
     {#if !appStore.isAuthenticated}
-      <LandingPage />
+      {#if appStore.error}
+        <main class="grid min-h-screen place-items-center p-6">
+          <section class="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm" role="alert">
+            <AlertCircle class="mx-auto mb-4 h-10 w-10 text-red-600" aria-hidden="true" />
+            <h1 class="mb-2 text-xl font-semibold">Link inválido</h1>
+            <p class="mb-5 text-sm text-muted-foreground">{appStore.error}</p>
+            <button
+              type="button"
+              class="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              onclick={() => { appStore.error = null; }}
+            >
+              Voltar
+            </button>
+          </section>
+        </main>
+      {:else}
+        <LandingPage />
+      {/if}
+    {:else if appStore.role === 'admin'}
+      <AdminView />
     {:else if appStore.role === 'support'}
       <SupportView />
     {:else if appStore.role === 'member'}
