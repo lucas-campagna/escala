@@ -20,11 +20,15 @@ function base64UrlDecode(str: string): string {
 /**
  * Parses the invitation token from the URL query parameter
  * Expected format: base64url(deployment_id:access_token)
+ * Also accepts full Apps Script URLs as deployment_id (including /dev deployments).
  */
 export function parseInvitationToken(tokenParam: string): { deployment_id: string; access_token: string } | null {
   try {
     const decoded = base64UrlDecode(tokenParam);
-    const [deployment_id, access_token] = decoded.split(':');
+    const sep = decoded.lastIndexOf(':');
+    if (sep <= 0) return null;
+    const deployment_id = decoded.slice(0, sep).trim();
+    const access_token = decoded.slice(sep + 1).trim();
     if (!deployment_id || !access_token) {
       return null;
     }
@@ -118,8 +122,14 @@ export function isRotationDue(creds: StoredCredentials): boolean {
 }
 
 /**
- * Builds the Apps Script API URL from deployment ID
+ * Builds the Apps Script API URL from deployment ID.
+ * Accepts a deployment ID, a full /exec URL, or a /dev (test deployment) URL.
  */
 export function buildApiUrl(deploymentId: string): string {
-  return `https://script.google.com/macros/s/${deploymentId}/exec`;
+  const value = String(deploymentId || '').trim();
+  if (!value) return '';
+  if (/^https?:\/\//i.test(value)) {
+    return value;
+  }
+  return `https://script.google.com/macros/s/${value}/exec`;
 }

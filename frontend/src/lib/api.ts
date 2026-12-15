@@ -13,7 +13,7 @@ import type {
   BatchDeleteRequest,
   RotateAccessTokenRequest,
   StoredCredentials,
-  Membro,
+  Usuario,
 } from './types';
 import { buildApiUrl } from './credentials';
 
@@ -109,6 +109,19 @@ export async function fetchMovimentacoes(credentials: StoredCredentials, filters
   })}`;
   
   return fetchJson<MovimentacaoItem[]>(url);
+}
+
+/**
+ * GET /?recurso=deployment - Returns the current Apps Script deployment URL/ID.
+ * Used to refresh stored deployment when the app is served by a newer deployment.
+ */
+export async function fetchDeployment(credentials: StoredCredentials): Promise<ApiResponse<{ deployment_id?: string; deployment_url?: string; has_deployment?: boolean }>> {
+  const url = `${buildApiUrl(credentials.deployment_id)}${buildQueryString({
+    recurso: 'deployment',
+    token: credentials.access_token,
+  })}`;
+
+  return fetchJson<{ deployment_id?: string; deployment_url?: string; has_deployment?: boolean }>(url);
 }
 
 /**
@@ -292,4 +305,33 @@ export async function postAdmin(credentials: StoredCredentials, body: { acao: st
     recurso: 'admin',
     ...body,
   });
+}
+
+export async function adminGetInvite(credentials: StoredCredentials, row: number): Promise<ApiResponse<{ invite_url: string }>> {
+  return postJson<{ invite_url: string }>(credentials, {
+    recurso: 'admin',
+    acao: 'get_invite',
+    row,
+  });
+}
+
+export async function adminRotateUserToken(credentials: StoredCredentials, row: number): Promise<ApiResponse<{ invite_url: string; access_token: string }>> {
+  return postJson<{ invite_url: string; access_token: string }>(credentials, {
+    recurso: 'admin',
+    acao: 'rotate_token',
+    row,
+  });
+}
+
+/**
+ * GET /?recurso=usuarios&escopo=admin - Returns all users (admin only)
+ */
+export async function fetchUsuarios(credentials: StoredCredentials): Promise<ApiResponse<Usuario[]>> {
+  const url = `${buildApiUrl(credentials.deployment_id)}${buildQueryString({
+    recurso: 'usuarios',
+    token: credentials.access_token,
+    escopo: 'admin',
+  })}`;
+  
+  return fetchJson<Usuario[]>(url);
 }

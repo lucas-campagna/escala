@@ -32,12 +32,14 @@ function doGet(e) {
           get: [
             '?recurso=escala&token=<Access Token> (visualiza escala; sem nomes se Escalado=TRUE)',
             '?recurso=pedidos&token=<Access Token>&acao=list|get&row=<n>',
-            '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n>'
+            '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n>',
+            '?recurso=deployment&token=<Access Token> (retorna o último deployment ID registrado em _config!A2, quando disponível)'
           ],
           post: [
             '{"recurso":"auth","acao":"rotate","token":"<Current Access Token>"}',
             '{"recurso":"pedidos","acao":"create|update|delete","token":"<Access Token>",...}; create accepts items:[...], delete accepts rows:[...]',
-            '{"recurso":"movimentacoes","acao":"create|update|delete","token":"<Access Token>",...}; create accepts items:[...], delete accepts rows:[...]'
+            '{"recurso":"movimentacoes","acao":"create|update|delete","token":"<Access Token>",...}; create accepts items:[...], delete accepts rows:[...]',
+            '{"recurso":"usuarios","acao":"create","token":"<Access Token Admin>","Nome":"...","Escalado":true,"Admin":false} (retorna URL de convite)'
           ]
         }
       }, 200);
@@ -77,6 +79,20 @@ function doGet(e) {
         return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, usuario);
       }
       return handleListMovimentacoes_(params, usuario);
+    }
+
+    if (recurso === 'usuario' || recurso === 'usuarios') {
+      if (String(params.escopo || '').trim().toLowerCase() === 'admin') {
+        return handleAdminListUsuarios_(params, usuario);
+      }
+      return jsonResponse_({
+        ok: false,
+        error: 'Acesso negado: apenas Admin.'
+      }, 403);
+    }
+
+    if (recurso === 'deployment' || recurso === 'deploy') {
+      return handleGetDeployment_(params, usuario);
     }
 
     return jsonResponse_({
@@ -184,6 +200,16 @@ function doPost(e) {
 
     if (recurso === 'admin') {
       return handleAdminAction_(body, usuario);
+    }
+
+    if (recurso === 'usuario' || recurso === 'usuarios') {
+      if (getUsuarioRole_(usuario) !== 'admin') {
+        return jsonResponse_({ ok: false, error: 'Acesso negado: apenas Admin.', code: 'ROLE_FORBIDDEN' }, 403);
+      }
+      if (acao === 'create' || acao === 'add' || acao === 'insert') {
+        return handleCreateUsuario_(body, e);
+      }
+      return jsonResponse_({ ok: false, error: 'Ação inválida para usuarios: ' + acao + '. Use create.' }, 400);
     }
 
     return jsonResponse_({
@@ -932,6 +958,132 @@ function handleAdminListMovimentacoes_(params, usuario) {
   return handleListMovimentacoes_(params, usuario);
 }
 
+function handleAdminListUsuarios_(params, usuario) {
+  const denied = requireAdmin_(usuario);
+  if (denied) return denied;
+  const rows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS);
+  const filtered = rows
+    .filter(item => !isTruthy_(item.data['Desativado']))
+    .map(item => Object.assign({ row: item.row }, item.data));
+  return jsonResponse_({
+    ok: true,
+    recurso: 'usuarios',
+    acao: 'list',
+    count: filtered.length,
+    data: filtered
+  }, 200);
+}
+
+function getWebAppUrl_() {
+  try {
+    return ScriptApp.getService().getUrl() || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function getLastDeploymentIdFromConfig_() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName('_config');
+    if (!sheet) return '';
+    return String(sheet.getRange('A2').getDisplayValue() || '').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function handleGetDeployment_(params, usuario) {
+  const deploymentId = getLastDeploymentIdFromConfig_();
+  return jsonResponse_({
+    ok: true,
+    recurso: 'deployment',
+    usuario: usuario['Nome'],
+    deployment_id: deploymentId,
+    deployment_url: deploymentId,
+    has_deployment: !!deploymentId
+  }, 200);
+}
+
+function buildInviteUrl_(baseUrl, deploymentId, accessToken) {
+  const payload = String(deploymentId || '').trim() + ':' + String(accessToken || '').trim();
+  const token = Utilities.base64EncodeWebSafe(payload).replace(/=+$/g, '');
+  const normalized = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const base = normalized || 'https://lucas-campagna.github.io/escala/';
+  const sep = base.indexOf('?') >= 0 ? '&' : '?';
+  return base + sep + 'token=' + token;
+}
+
+function handleCreateUsuario_(body, e) {
+  const nome = String(body.Nome || body.nome || '').trim();
+  if (!nome) throw new Error('Campo "Nome" é obrigatório.');
+
+  const escalado = body.Escalado !== undefined ? isTruthy_(body.Escalado) : isTruthy_(body.escalado);
+  const admin = body.Admin !== undefined ? isTruthy_(body.Admin) : isTruthy_(body.admin);
+  const desativado = body.Desativado !== undefined ? isTruthy_(body.Desativado) : isTruthy_(body.desativado);
+
+  const requestedToken = String(body.token_novo || body.access_token || body.AccessToken || '').trim();
+
+  const sheet = getRequiredSheet_(SHEETS_API.USUARIOS);
+  const headers = getSheetHeaders_(sheet);
+  const rows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS);
+  const normalizedName = normalizeOwnerName_(nome);
+
+  const duplicate = rows.find(item => !isTruthy_(item.data['Desativado']) && normalizeOwnerName_(item.data['Nome']) === normalizedName);
+  if (duplicate) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Já existe um usuário ativo com esse nome.',
+      code: 'DUPLICATE_MEMBER_NAME',
+      row: duplicate.row
+    }, 409);
+  }
+
+  const membersByToken = Object.create(null);
+  rows.forEach(item => {
+    const existing = String(item.data['Access Token'] || '').trim();
+    if (existing) membersByToken[existing] = { row: item.row, usuario: item.data };
+  });
+  if (requestedToken && membersByToken[requestedToken]) {
+    return jsonResponse_({ ok: false, error: 'Access Token informado já está em uso.', code: 'DUPLICATE_ACCESS_TOKEN' }, 409);
+  }
+
+  const accessToken = requestedToken || generateUniqueAccessToken_(membersByToken);
+  const rowMap = {
+    'Nome': nome,
+    'Access Token': accessToken,
+    'Escalado': escalado,
+    'Admin': admin,
+    'Desativado': desativado
+  };
+  sheet.appendRow(headers.map(h => (rowMap[h] !== undefined ? rowMap[h] : '')));
+  const insertedRow = sheet.getLastRow();
+
+  const params = (e && e.parameter) || {};
+  const deploymentTarget = String(
+    body.deployment_id || body.deploymentId || body.script_url || body.scriptUrl ||
+    params.deployment_id || params.deploymentId || params.script_url || ''
+  ).trim() || getWebAppUrl_();
+  const inviteBaseUrl = String(
+    body.app_url || body.invite_base_url || body.frontend_url || body.frontendUrl ||
+    params.app_url || params.invite_base_url || ''
+  ).trim() || 'https://lucas-campagna.github.io/escala/';
+  const inviteUrl = deploymentTarget ? buildInviteUrl_(inviteBaseUrl, deploymentTarget, accessToken) : '';
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'usuarios',
+    acao: 'create',
+    message: 'Usuário criado com sucesso.',
+    row: insertedRow,
+    usuario: { Nome: nome, Escalado: escalado, Admin: admin, Desativado: desativado },
+    access_token: accessToken,
+    invite_url: inviteUrl,
+    invite_base_url: inviteBaseUrl,
+    deployment_target: deploymentTarget
+  }, 201);
+}
+
 function handleAdminAction_(body, usuario) {
   const denied = requireAdmin_(usuario);
   if (denied) return denied;
@@ -941,6 +1093,8 @@ function handleAdminAction_(body, usuario) {
     if (acao === 'reject_pedido' || acao === 'reject_pedidos') return handleAdminRejectPedido_(body);
     if (acao === 'approve_movimentacao' || acao === 'approve_movimentacoes') return handleAdminApproveMovimentacao_(body);
     if (acao === 'reject_movimentacao' || acao === 'reject_movimentacoes') return handleAdminRejectMovimentacao_(body);
+    if (acao === 'get_invite') return handleAdminGetInvite_(body);
+    if (acao === 'rotate_token') return handleAdminRotateUserToken_(body);
     return jsonResponse_({
       ok: false,
       error: 'Ação admin inválida: ' + acao + '.'
@@ -1078,6 +1232,101 @@ function handleAdminApproveMovimentacao_(body) {
       destinoSlot: destinoSlot,
       swappedWith: destinoOcupante || null
     }
+  }, 200);
+}
+
+function handleAdminGetInvite_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para obter link de convite.');
+
+  const sheet = getRequiredSheet_(SHEETS_API.USUARIOS);
+  const user = readSingleRowAsObject_(sheet, rowNum);
+  if (!user) throw new Error('Usuário na linha ' + rowNum + ' não encontrado.');
+
+  const accessToken = String(user['Access Token'] || '').trim();
+  if (!accessToken) throw new Error('Usuário não possui Access Token.');
+
+  const params = (body.params || {});
+  const deploymentTarget = String(
+    body.deployment_id || body.deploymentId || body.script_url || body.scriptUrl ||
+    params.deployment_id || params.deploymentId || params.script_url || ''
+  ).trim() || ScriptApp.getService().getUrl();
+  const inviteBaseUrl = String(
+    body.app_url || body.invite_base_url || body.frontend_url || body.frontendUrl ||
+    params.app_url || params.invite_base_url || ''
+  ).trim() || 'https://lucas-campagna.github.io/escala/';
+
+  const payload = deploymentTarget + ':' + accessToken;
+  const token = Utilities.base64EncodeWebSafe(payload).replace(/=+$/g, '');
+  const normalized = String(inviteBaseUrl || '').trim().replace(/\/+$/, '');
+  const base = normalized || 'https://lucas-campagna.github.io/escala/';
+  const sep = base.indexOf('?') >= 0 ? '&' : '?';
+  const inviteUrl = base + sep + 'token=' + token;
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'get_invite',
+    row: rowNum,
+    usuario: { Nome: user['Nome'], Escalado: user['Escalado'], Admin: user['Admin'] },
+    invite_url: inviteUrl,
+    invite_base_url: inviteBaseUrl,
+    deployment_target: deploymentTarget
+  }, 200);
+}
+
+function handleAdminRotateUserToken_(body) {
+  const rowNum = parseRowNumber_(body.row !== undefined ? body.row : body.id);
+  if (!rowNum) throw new Error('Campo "row" é obrigatório para rotacionar token.');
+
+  const sheet = getRequiredSheet_(SHEETS_API.USUARIOS);
+  const user = readSingleRowAsObject_(sheet, rowNum);
+  if (!user) throw new Error('Usuário na linha ' + rowNum + ' não encontrado.');
+
+  const headers = getSheetHeaders_(sheet);
+  const tokenColumnIndex = headers.indexOf('Access Token');
+  if (tokenColumnIndex < 0) throw new Error('Coluna "Access Token" não encontrada.');
+
+  const rows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS);
+  const membersByToken = Object.create(null);
+  rows.forEach(item => {
+    const existing = String(item.data['Access Token'] || '').trim();
+    if (existing) membersByToken[existing] = { row: item.row, usuario: item.data };
+  });
+  delete membersByToken[String(user['Access Token'] || '').trim()];
+
+  const newToken = generateUniqueAccessToken_(membersByToken);
+  sheet.getRange(rowNum, tokenColumnIndex + 1).setValue(newToken);
+  SpreadsheetApp.flush();
+
+  const params = (body.params || {});
+  const deploymentTarget = String(
+    body.deployment_id || body.deploymentId || body.script_url || body.scriptUrl ||
+    params.deployment_id || params.deploymentId || params.script_url || ''
+  ).trim() || ScriptApp.getService().getUrl();
+  const inviteBaseUrl = String(
+    body.app_url || body.invite_base_url || body.frontend_url || body.frontendUrl ||
+    params.app_url || params.invite_base_url || ''
+  ).trim() || 'https://lucas-campagna.github.io/escala/';
+
+  const payload = deploymentTarget + ':' + newToken;
+  const token = Utilities.base64EncodeWebSafe(payload).replace(/=+$/g, '');
+  const normalized = String(inviteBaseUrl || '').trim().replace(/\/+$/, '');
+  const base = normalized || 'https://lucas-campagna.github.io/escala/';
+  const sep = base.indexOf('?') >= 0 ? '&' : '?';
+  const inviteUrl = base + sep + 'token=' + token;
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'admin',
+    acao: 'rotate_token',
+    message: 'Token rotacionado com sucesso.',
+    row: rowNum,
+    usuario: { Nome: user['Nome'], Escalado: user['Escalado'], Admin: user['Admin'] },
+    access_token: newToken,
+    invite_url: inviteUrl,
+    invite_base_url: inviteBaseUrl,
+    deployment_target: deploymentTarget
   }, 200);
 }
 
@@ -1400,7 +1649,7 @@ function getUsuarioRole_(usuario) {
 function validateRequestAccess_(usuario, recurso) {
   const role = getUsuarioRole_(usuario);
   const roleAllowed = role === 'admin'
-    ? false
+    ? recurso === 'pedidos'
     : (recurso === 'pedidos' ? role === 'support' : role === 'member');
   if (!roleAllowed) {
     return jsonResponse_({

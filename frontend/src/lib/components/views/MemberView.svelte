@@ -10,7 +10,7 @@
     User,
     X,
   } from 'lucide-svelte';
-  import { Alert, Badge, Card, Dialog, StatsPill } from '../ui';
+  import { Alert, Badge, Card, Dialog } from '../ui';
   import { appStore } from '../../store.svelte';
   import {
     createScheduleRef,
@@ -456,13 +456,6 @@
       </div>
     </div>
   </header>
-
-  <StatsPill
-    items={[
-      { label: 'Eventos em que estou escalado', value: mySchedule.length, tone: 'primary' },
-      { label: 'Movimentações pendentes', value: appStore.movimentacoes.length, tone: 'blue' },
-    ]}
-  />
 
   <main class="container mx-auto space-y-6 px-4 pb-8 pt-10">
     {#if appStore.error}

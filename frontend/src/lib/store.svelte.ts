@@ -7,7 +7,7 @@ import type {
   EscalaItem,
   PedidoItem,
   MovimentacaoItem,
-  AppState,
+  Usuario,
 } from './types';
 import {
   parseInvitationToken,
@@ -23,6 +23,8 @@ import {
   fetchEscala,
   fetchPedidos,
   fetchMovimentacoes,
+  fetchUsuarios,
+  fetchDeployment,
   createPedido as apiCreatePedido,
   updatePedido as apiUpdatePedido,
   deletePedido as apiDeletePedido,
@@ -38,7 +40,7 @@ import {
 const SESSION_VIEW_CACHE_PREFIX = 'escala:view:v2:';
 
 interface SessionViewCache {
-  version: 1;
+  version: 2;
   role: UserRole;
   usuarioNome: string;
   escala: EscalaItem[];
@@ -133,6 +135,7 @@ export class AppStore {
   escala = $state<EscalaItem[]>([]);
   pedidos = $state<PedidoItem[]>([]);
   movimentacoes = $state<MovimentacaoItem[]>([]);
+  _usuarios = $state<Usuario[]>([]);
   
   // UI state
   showPedidoForm = $state<boolean>(false);
@@ -151,6 +154,10 @@ export class AppStore {
   
   get isMember(): boolean {
     return this.role === 'member';
+  }
+
+  get usuarios() {
+    return this._usuarios;
   }
   
   get canRotate(): boolean {
@@ -296,14 +303,17 @@ export class AppStore {
       
       // Fetch role-specific data
       if (this.role === 'admin') {
-        const [pedidosResponse, movResponse] = await Promise.all([
+        const [pedidosResponse, movResponse, usuariosResponse] = await Promise.all([
           fetchPedidos(this.credentials, { escopo: 'admin' } as any),
           fetchMovimentacoes(this.credentials, { escopo: 'admin' } as any),
+          fetchUsuarios(this.credentials),
         ]);
         if (!pedidosResponse.ok) throw new Error(pedidosResponse.error || 'Erro ao carregar pedidos');
         if (!movResponse.ok) throw new Error(movResponse.error || 'Erro ao carregar movimentações');
+        if (!usuariosResponse.ok) throw new Error(usuariosResponse.error || 'Erro ao carregar usuários');
         this.pedidos = pedidosResponse.data || [];
         this.movimentacoes = movResponse.data || [];
+        this._usuarios = usuariosResponse.data || [];
       } else if (this.role === 'support') {
         const pedidosResponse = await fetchPedidos(this.credentials, { 
           requerente: this.usuarioNome || undefined 
@@ -349,6 +359,10 @@ export class AppStore {
       }
 
       this.saveCurrentViewCache();
+
+      // If the backend reports a newer/current deployment URL, switch to it.
+      // This keeps existing installs working after a new Apps Script deployment.
+      await this.refreshDeploymentIfNeeded();
       
       // AC-3/AC-4: Only rotate AFTER successful data load and UI update
       // The UI will update reactively, then we check rotation
@@ -361,6 +375,43 @@ export class AppStore {
     } finally {
       this.isLoading = false;
       this.isSyncing = false;
+    }
+  }
+
+  private async refreshDeploymentIfNeeded(): Promise<void> {
+    if (!this.credentials) return;
+
+    try {
+      const result = await fetchDeployment(this.credentials);
+      if (!result.ok) return;
+
+      const nextDeployment = String(
+        result.deployment_id || result.deployment_url || ''
+      ).trim();
+      if (!nextDeployment || nextDeployment === this.credentials.deployment_id) return;
+
+      const previous = this.credentials;
+      this.credentials = { ...previous, deployment_id: nextDeployment };
+      saveCredentials(this.credentials);
+
+      // Migrate the session cache key from the old deployment to the new one.
+      try {
+        if (typeof window !== 'undefined') {
+          const previousKey = getSessionViewCacheKey(previous);
+          const nextKey = getSessionViewCacheKey(this.credentials);
+          const previousValue = sessionStorage.getItem(previousKey);
+          if (previousValue && !sessionStorage.getItem(nextKey)) {
+            sessionStorage.setItem(nextKey, previousValue);
+          }
+          sessionStorage.removeItem(previousKey);
+        }
+      } catch {
+        // Cache migration is best-effort.
+      }
+
+      this.saveCurrentViewCache();
+    } catch {
+      // Keep the current deployment on transient failures.
     }
   }
   

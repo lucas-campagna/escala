@@ -19,7 +19,6 @@
     Input,
     Label,
     Select,
-    StatsPill,
   } from '../ui';
   import { appStore } from '../../store.svelte';
   
@@ -270,18 +269,6 @@
       </div>
     </div>
   </header>
-
-  <StatsPill
-    items={[
-      { label: 'Eventos na escala', value: appStore.escala.length, tone: 'primary' },
-      {
-        label: 'Total de alocações',
-        value: appStore.escala.reduce((total, event) => total + event.quantidade_nomes, 0),
-        tone: 'green',
-      },
-      { label: 'Pedidos pendentes', value: appStore.pedidos.length, tone: 'blue' },
-    ]}
-  />
 
   <!-- Main Content -->
   <main class="container mx-auto px-4 pb-8 pt-10 space-y-6">

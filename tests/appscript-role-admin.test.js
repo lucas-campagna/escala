@@ -109,7 +109,7 @@ test('validateRequestAccess_ inverts escalado and blocks admin for owner request
   assert.equal(context.validateRequestAccess_({ Nome: 'Ana', Escalado: true, Admin: false }, 'pedidos').status, 403);
   assert.equal(context.validateRequestAccess_({ Nome: 'Sup', Escalado: false, Admin: false }, 'pedidos'), null);
   assert.equal(context.validateRequestAccess_({ Nome: 'Sup', Escalado: false, Admin: false }, 'movimentacoes').status, 403);
-  assert.equal(context.validateRequestAccess_({ Nome: 'Adm', Escalado: false, Admin: true }, 'pedidos').status, 403);
+  assert.equal(context.validateRequestAccess_({ Nome: 'Adm', Escalado: false, Admin: true }, 'pedidos'), null);
   assert.equal(context.validateRequestAccess_({ Nome: 'Adm', Escalado: false, Admin: true }, 'movimentacoes').status, 403);
 });
 

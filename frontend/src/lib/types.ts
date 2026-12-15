@@ -64,6 +64,10 @@ export interface ApiResponse<T = unknown> {
   deletedRows?: number[];
   rotated?: boolean;
   access_token?: string;
+  deployment_id?: string;
+  deployment_url?: string;
+  deployment_target?: string;
+  has_deployment?: boolean;
   endpoints?: {
     get: string[];
     post: string[];

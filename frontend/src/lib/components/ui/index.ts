@@ -13,4 +13,3 @@ export { default as Dialog } from './dialog.svelte';
 export { default as Alert } from './alert.svelte';
 export { default as Badge } from './badge.svelte';
 export { default as Separator } from './separator.svelte';
-export { default as StatsPill } from './stats-pill.svelte';

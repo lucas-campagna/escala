@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { Calendar, ChevronLeft, ChevronRight, Loader2, LogOut, Shield, Check, X, User } from 'lucide-svelte';
-  import { Alert, Badge, Dialog, StatsPill } from '../ui';
+  import { Calendar, ChevronLeft, ChevronRight, Loader2, LogOut, Shield, Check, X, User, Plus, Copy, ExternalLink, MoreHorizontal, RotateCcw, Trash2, Edit } from 'lucide-svelte';
+  import { Alert, Badge, Button, Dialog, Input, Label } from '../ui';
   import { appStore } from '../../store.svelte';
   import type { EscalaItem, MovimentacaoItem } from '../../types';
   import { formatScheduleRef, parseScheduleRef } from '../../scheduleRef';
+  import { buildApiUrl } from '../../credentials';
+  import { adminGetInvite, adminRotateUserToken } from '../../api';
 
   type CalendarCell =
     | { kind: 'empty'; key: string }
@@ -15,6 +17,19 @@
   let selectedDate = $state('');
   let showDayDialog = $state(false);
   let busyRow = $state<number | null>(null);
+  let showAddForm = $state(false);
+  let isSubmitting = $state(false);
+  let formErrors = $state<Record<string, string>>({});
+  let formData = $state({ Evento: '', Tamanho: 1 });
+  let showUserModal = $state(false);
+
+  // Add User form state
+  let showAddUser = $state(false);
+  let userFormData = $state({ Nome: '', Escalado: true, Admin: false });
+  let userFormErrors = $state<Record<string, string>>({});
+  let userFormSubmitting = $state(false);
+  let lastInviteUrl = $state<string>('');
+  let showInviteUrl = $state(false);
 
   const monthLabel = $derived(
     new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
@@ -99,6 +114,126 @@
   function openDay(cell: Extract<CalendarCell, { kind: 'day' }>) {
     selectedDate = cell.date;
     showDayDialog = true;
+    showAddForm = false;
+    formErrors = {};
+    formData = { Evento: '', Tamanho: 1 };
+  }
+
+  function openAddForm() {
+    showAddForm = true;
+    formErrors = {};
+    formData = { Evento: '', Tamanho: 1 };
+  }
+
+  function validateForm(): boolean {
+    const errors: Record<string, string> = {};
+    if (!formData.Evento.trim()) errors.Evento = 'Evento é obrigatório';
+    if (!formData.Tamanho || formData.Tamanho < 1 || formData.Tamanho > 4) errors.Tamanho = 'Informe de 1 a 4 membros';
+    formErrors = errors;
+    return Object.keys(errors).length === 0;
+  }
+
+  async function handleCreatePedido() {
+    if (!validateForm() || isSubmitting) return;
+    isSubmitting = true;
+    try {
+      const saved = await appStore.createPedido({
+        Data: selectedDate,
+        Requerente: appStore.usuarioNome || '',
+        Evento: formData.Evento.trim(),
+        Recorrência: 'única',
+        Tamanho: formData.Tamanho,
+      });
+      if (saved) {
+        showAddForm = false;
+        formData = { Evento: '', Tamanho: 1 };
+        formErrors = {};
+      }
+    } finally {
+      isSubmitting = false;
+    }
+  }
+
+  function openAddUser() {
+    showAddUser = true;
+    showInviteUrl = false;
+    lastInviteUrl = '';
+    userFormData = { Nome: '', Escalado: true, Admin: false };
+    userFormErrors = {};
+  }
+
+  async function copyInviteUrlForUser(u: { row: number; Nome: string; Escalado: boolean; Admin: boolean }) {
+    try {
+      const response = await adminGetInvite(appStore.credentials!, u.row);
+      if (response.ok && response.invite_url) {
+        await navigator.clipboard.writeText(response.invite_url);
+        alert('Link de convite copiado!');
+      } else {
+        alert(response.error || 'Erro ao obter link de convite');
+      }
+    } catch (e) {
+      alert('Erro de conexão');
+    }
+  }
+
+  async function rotateUserToken(u: { row: number; Nome: string; Escalado: boolean; Admin: boolean }) {
+    if (!confirm(`Rotacionar token de ${u.Nome}? O link antigo deixará de funcionar.`)) return;
+    try {
+      const response = await adminRotateUserToken(appStore.credentials!, u.row);
+      if (response.ok) {
+        alert('Token rotacionado! Novo link de convite disponível.');
+      } else {
+        alert(response.error || 'Erro ao rotacionar token');
+      }
+    } catch (e) {
+      alert('Erro de conexão');
+    }
+  }
+
+  function validateUserForm(): boolean {
+    const errors: Record<string, string> = {};
+    if (!userFormData.Nome.trim()) errors.Nome = 'Nome é obrigatório';
+    userFormErrors = errors;
+    return Object.keys(errors).length === 0;
+  }
+
+  async function handleCreateUser() {
+    if (!validateUserForm() || userFormSubmitting) return;
+    userFormSubmitting = true;
+    try {
+      const response = await fetch(`${buildApiUrl(appStore.credentials!.deployment_id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          recurso: 'usuarios',
+          acao: 'create',
+          token: appStore.credentials!.access_token,
+          Nome: userFormData.Nome.trim(),
+          Escalado: userFormData.Escalado,
+          Admin: userFormData.Admin,
+        }),
+      });
+      const text = await response.text();
+      let data: any = {};
+      try { data = JSON.parse(text); } catch {}
+      if (data.ok && data.invite_url) {
+        lastInviteUrl = data.invite_url;
+        showInviteUrl = true;
+        userFormData = { Nome: '', Escalado: true, Admin: false };
+      } else {
+        userFormErrors = { submit: data.error || 'Erro ao criar usuário' };
+      }
+    } finally {
+      userFormSubmitting = false;
+    }
+  }
+
+  function copyInviteUrl() {
+    navigator.clipboard.writeText(lastInviteUrl);
+  }
+
+  function openInviteUrl() {
+    window.open(lastInviteUrl, '_blank');
   }
   function namesOf(item: EscalaItem): string[] {
     return [item['Mulher 1'], item['Mulher 2'], item['Homem 1'], item['Homem 2']]
@@ -145,9 +280,9 @@
       <div class="flex items-center gap-2">
         <span class="text-sm text-muted-foreground hidden sm:block">{appStore.usuarioNome}</span>
         <Badge variant="secondary">Admin</Badge>
-        <button type="button" class="inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-accent" onclick={handleDisconnect} aria-label="Sair" title="Sair">
-          <LogOut class="h-4 w-4" />
-        </button>
+        <Button variant="ghost" size="icon" onclick={() => (showUserModal = true)} aria-label="Gerenciar usuários">
+          <MoreHorizontal class="h-5 w-5" />
+        </Button>
       </div>
     </div>
   </header>
@@ -161,12 +296,6 @@
         </div>
       </Alert>
     {/if}
-
-    <StatsPill items={[
-      { label: 'Eventos', value: appStore.escala.length, tone: 'primary' },
-      { label: 'Pedidos', value: appStore.pedidos.length, tone: 'blue' },
-      { label: 'Movimentações', value: appStore.movimentacoes.length, tone: 'green' },
-    ]} />
 
     <section class="space-y-4">
       <div class="space-y-3">
@@ -190,7 +319,7 @@
             {#if cell.kind === 'empty'}
               <div class="aspect-square rounded-md"></div>
             {:else}
-              <button type="button" class={`relative aspect-square overflow-hidden rounded-md border p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-40 ${cell.movimentacoesSaida.length > 0 ? 'border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100' : cell.pedidos.length > 0 ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100' : cell.items.length > 0 ? 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/20' : 'border-border bg-card text-muted-foreground'}`} onclick={() => openDay(cell)} disabled={cell.items.length === 0 && cell.pedidos.length === 0 && cell.movimentacoesSaida.length === 0} aria-label={`${formatDateDisplay(cell.date)}: ${cell.items.length} evento(s), ${cell.pedidos.length} pedido(s), ${cell.movimentacoesSaida.length} saída(s)`}>
+              <button type="button" class={`relative aspect-square overflow-hidden rounded-md border p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${cell.movimentacoesSaida.length > 0 ? 'border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100' : cell.pedidos.length > 0 ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100' : cell.items.length > 0 ? 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/20' : 'border-border bg-card text-muted-foreground hover:bg-accent'}`} onclick={() => openDay(cell)} aria-label={`${formatDateDisplay(cell.date)}: ${cell.items.length} evento(s), ${cell.pedidos.length} pedido(s), ${cell.movimentacoesSaida.length} saída(s). Clique para ver detalhes ou adicionar evento.`}>
                 <span class="absolute right-1.5 top-1.5 flex items-center gap-0.5" aria-hidden="true">
                   {#if cell.items.length > 0}
                     <span class="flex items-center">
@@ -371,6 +500,195 @@
             {/each}
           </div>
         {/if}
+      </div>
+
+      <div class="border-t pt-4 space-y-3">
+        {#if showAddForm}
+          <h3 class="text-sm font-semibold">Novo evento</h3>
+          <form class="space-y-4" onsubmit={(e) => { e.preventDefault(); handleCreatePedido(); }}>
+            <div class="space-y-2">
+              <Label for="admin-evento">Nome do evento *</Label>
+              <Input id="admin-evento" type="text" value={formData.Evento} onchange={(e) => formData.Evento = (e.target as HTMLInputElement).value} placeholder="Ex: Culto, Casamento..." className={formErrors.Evento ? 'border-red-500 focus:ring-red-500' : ''} />
+              {#if formErrors.Evento}<p class="text-sm text-red-500">{formErrors.Evento}</p>{/if}
+            </div>
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-3">
+                <Label for="admin-tamanho">Quantidade de membros *</Label>
+                <span class="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-border bg-muted px-2 text-sm font-semibold">{formData.Tamanho}</span>
+              </div>
+              <input
+                id="admin-tamanho"
+                type="range"
+                min="1"
+                max="4"
+                step="1"
+                value={formData.Tamanho}
+                oninput={(e) => (formData.Tamanho = Number((e.currentTarget as HTMLInputElement).value))}
+                class="w-full accent-[hsl(var(--primary))]"
+                aria-label="Quantidade de membros"
+              />
+              <div class="flex justify-between text-xs text-muted-foreground px-0.5">
+                <span>1</span><span>2</span><span>3</span><span>4</span>
+              </div>
+              {#if formErrors.Tamanho}<p class="text-sm text-red-500">{formErrors.Tamanho}</p>{/if}
+            </div>
+            <div class="flex justify-end gap-2">
+              <Button variant="outline" onclick={() => { showAddForm = false; formErrors = {}; }}>Cancelar</Button>
+              <Button type="submit" disabled={isSubmitting}>
+                {#if isSubmitting}<Loader2 class="mr-2 h-4 w-4 animate-spin" />Salvando...{:else}Adicionar{/if}
+              </Button>
+            </div>
+          </form>
+        {:else}
+          <Button variant="outline" className="w-full" onclick={openAddForm}>
+            <Plus class="mr-2 h-4 w-4" />
+            Adicionar evento
+          </Button>
+        {/if}
+      </div>
+    </div>
+  </Dialog>
+
+  <!-- Add User Dialog -->
+  <Dialog open={showAddUser} onOpenChange={(v: boolean) => { showAddUser = v; if (!v) showInviteUrl = false; }}>
+    <div class="space-y-6">
+      {#if showInviteUrl && lastInviteUrl}
+        <div class="space-y-4">
+          <h2 class="text-xl font-semibold">Usuário criado!</h2>
+          <Alert variant="success">
+            <div class="space-y-2">
+              <p class="text-sm">O link de convite foi gerado. Compartilhe com o novo usuário:</p>
+              <div class="flex gap-2">
+                <Input
+                  id="invite-url"
+                  type="text"
+                  value={lastInviteUrl}
+                  readonly
+                  className="flex-1 bg-muted"
+                />
+                <Button variant="outline" onclick={copyInviteUrl} aria-label="Copiar link">
+                  <Copy class="h-4 w-4" />
+                </Button>
+                <Button variant="outline" onclick={openInviteUrl} aria-label="Abrir link">
+                  <ExternalLink class="h-4 w-4" />
+                </Button>
+              </div>
+              <p class="text-xs text-muted-foreground">O link contém o token de acesso. Guarde com segurança.</p>
+            </div>
+          </Alert>
+          <Button variant="outline" className="w-full" onclick={() => { showInviteUrl = false; lastInviteUrl = ''; userFormData = { Nome: '', Escalado: true, Admin: false }; }}>
+            <Plus class="mr-2 h-4 w-4" />
+            Adicionar outro usuário
+          </Button>
+        </div>
+      {:else}
+        <h2 class="text-xl font-semibold">Adicionar novo usuário</h2>
+        <form class="space-y-4" onsubmit={(e) => { e.preventDefault(); handleCreateUser(); }}>
+          <div class="space-y-2">
+            <Label for="user-nome">Nome *</Label>
+            <Input
+              id="user-nome"
+              type="text"
+              value={userFormData.Nome}
+              onchange={(e) => userFormData.Nome = (e.target as HTMLInputElement).value}
+              placeholder="Ex: João Silva"
+              className={userFormErrors.Nome ? 'border-red-500 focus:ring-red-500' : ''}
+              autofocus
+            />
+            {#if userFormErrors.Nome}<p class="text-sm text-red-500">{userFormErrors.Nome}</p>{/if}
+          </div>
+          <div class="space-y-2">
+            <Label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={userFormData.Escalado}
+                onchange={(e) => userFormData.Escalado = (e.target as HTMLInputElement).checked}
+                class="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+              />
+              <span>Escalado (pode ser escalado)</span>
+            </Label>
+            <p class="text-xs text-muted-foreground ml-6">Se desmarcado, o usuário verá a visão de Suporte.</p>
+          </div>
+          <div class="space-y-2">
+            <Label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={userFormData.Admin}
+                onchange={(e) => userFormData.Admin = (e.target as HTMLInputElement).checked}
+                class="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+              />
+              <span>Admin (acesso total + gerenciar usuários/pedidos)</span>
+            </Label>
+            <p class="text-xs text-muted-foreground ml-6">Admin ignora a configuração de Escalado.</p>
+          </div>
+          {#if userFormErrors.submit}<p class="text-sm text-red-500">{userFormErrors.submit}</p>{/if}
+          <div class="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onclick={() => { showAddUser = false; userFormErrors = {}; }}>Cancelar</Button>
+            <Button type="submit" disabled={userFormSubmitting}>
+              {#if userFormSubmitting}<Loader2 class="mr-2 h-4 w-4 animate-spin" />Criando...{:else}Criar usuário{/if}
+            </Button>
+          </div>
+        </form>
+      {/if}
+    </div>
+  </Dialog>
+
+  <!-- User Management Modal -->
+  <Dialog open={showUserModal} onOpenChange={(v: boolean) => { showUserModal = v; }}>
+    <div class="space-y-6">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-semibold">Gerenciar usuários</h2>
+        <Button variant="outline" className="gap-1" onclick={openAddUser}>
+          <Plus class="h-4 w-4" /> Adicionar
+        </Button>
+      </div>
+
+      {#if appStore.usuarios.length === 0}
+        <div class="rounded-lg border border-dashed border-border p-6 text-center text-muted-foreground">
+          Nenhum usuário encontrado.
+        </div>
+      {:else}
+        <div class="space-y-2 max-h-96 overflow-y-auto">
+          {#each appStore.usuarios as u (u.row)}
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3">
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-medium truncate">{u.Nome}</p>
+                <p class="text-xs text-muted-foreground flex items-center gap-1">
+                  <span>{u.Escalado ? 'Escalado' : 'Suporte'}</span>
+                  {#if u.Admin}
+                    <Badge variant="secondary" className="text-[10px] h-4 px-1.5">Admin</Badge>
+                  {/if}
+                </p>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onclick={() => copyInviteUrlForUser(u)}
+                  title="Copiar link de convite"
+                  aria-label="Copiar link de convite"
+                >
+                  <Copy class="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onclick={() => rotateUserToken(u)}
+                  title="Rotacionar token"
+                  aria-label="Rotacionar token"
+                >
+                  <RotateCcw class="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="border-t pt-4 flex justify-end gap-2">
+        <Button variant="outline" onclick={handleDisconnect}>
+          <LogOut class="mr-2 h-4 w-4" /> Sair
+        </Button>
       </div>
     </div>
   </Dialog>
