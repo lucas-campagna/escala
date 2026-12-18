@@ -11,7 +11,8 @@
  * - CRUD completo em 'Pedidos' (`Data`, `Requerente`, `Evento`, `Recorrência`, `Tamanho`)
  *   e em 'Movimentações' (`Nome`, `Origem`, `Destino`).
  * - `Origem` e `Destino` usam formato composto `Tipo:YYYY-MM-DD`.
- * - NUNCA escreve diretamente na aba 'Escala'.
+ * - Direct Escala writes are denied; schedule changes use explicit, controlled
+ *   movement approval or member-acceptance actions.
  * - Ownership: só o dono (Usuarios.Nome) pode editar/excluir seus próprios Pedidos/Movimentações.
  */
 
@@ -32,7 +33,7 @@ function doGet(e) {
           get: [
             '?recurso=escala&token=<Access Token> (visualiza escala; sem nomes se Escalado=TRUE)',
             '?recurso=pedidos&token=<Access Token>&acao=list|get&row=<n>',
-            '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n>',
+            '?recurso=movimentacoes&token=<Access Token>&acao=list|get&row=<n> (próprias solicitações), acao=matches (compatíveis para aceitar)',
             '?recurso=deployment&token=<Access Token> (retorna o último deployment ID registrado em _config!A2, quando disponível)'
           ],
           post: [
@@ -75,6 +76,9 @@ function doGet(e) {
       }
       const requestAccessError = validateRequestAccess_(usuario, 'movimentacoes');
       if (requestAccessError) return requestAccessError;
+      if (acao === 'matches' || acao === 'incoming') {
+        return handleListMatchingMovimentacoes_(usuario);
+      }
       if (acao === 'get' || acao === 'read') {
         return handleGetByRow_(SHEETS_API.MOVIMENTACOES, 'movimentacoes', params, usuario);
       }
@@ -176,6 +180,11 @@ function doPost(e) {
     if (recurso === 'movimentacao' || recurso === 'movimentacoes') {
       const requestAccessError = validateRequestAccess_(usuario, 'movimentacoes');
       if (requestAccessError) return requestAccessError;
+      if (acao === 'accept' || acao === 'accept_incoming') {
+        return withRequestMutationLock_(function() {
+          return handleAcceptMatchingMovimentacao_(body, usuario);
+        });
+      }
       if (acao === 'create' || acao === 'add' || acao === 'insert') {
         return withRequestMutationLock_(function() {
           return Array.isArray(body.items)
@@ -606,6 +615,144 @@ function handleListMovimentacoes_(params, usuario) {
   }, 200);
 }
 
+/**
+ * Lists only pending movements that the authenticated member can safely accept.
+ * The general movement list remains owner-scoped for members.
+ */
+function handleListMatchingMovimentacoes_(usuario) {
+  const memberName = normalizeOwnerName_(usuario['Nome']);
+  const scheduleRows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
+  const userRows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS)
+    .filter(function(item) { return !isTruthy_(item.data['Desativado']); });
+  const usersByName = buildActiveUsersByName_(userRows);
+  const memberMatches = usersByName[memberName] || [];
+
+  if (memberMatches.length !== 1) {
+    return jsonResponse_({
+      ok: false,
+      error: 'O usuário autenticado não possui uma identidade única para aceitar trocas.',
+      code: 'AMBIGUOUS_MEMBER_NAME'
+    }, 409);
+  }
+
+  const member = memberMatches[0];
+  const matches = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES)
+    .filter(function(item) {
+      return !!getEligibleIncomingMovement_(item.data, member, scheduleRows, usersByName);
+    })
+    .map(function(item) { return Object.assign({ row: item.row }, item.data); });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'movimentacoes',
+    acao: 'matches',
+    usuario: member['Nome'],
+    count: matches.length,
+    data: matches
+  }, 200);
+}
+
+function buildActiveUsersByName_(userRows) {
+  const usersByName = Object.create(null);
+  userRows.forEach(function(item) {
+    const name = normalizeOwnerName_(item.data['Nome']);
+    if (!name) return;
+    if (!usersByName[name]) usersByName[name] = [];
+    usersByName[name].push(item.data);
+  });
+  return usersByName;
+}
+
+function getEligibleIncomingMovement_(movement, member, scheduleRows, usersByName) {
+  const memberName = normalizeOwnerName_(member && member['Nome']);
+  const requesterName = normalizeOwnerName_(movement && movement['Nome']);
+  if (!memberName || !requesterName || requesterName === memberName) return null;
+
+  const requesterMatches = usersByName[requesterName] || [];
+  if (requesterMatches.length !== 1) return null;
+  const requester = requesterMatches[0];
+  if (getUsuarioRole_(requester) !== 'member') return null;
+
+  const originRef = parseScheduleRef_(movement['Origem']);
+  const destinationRef = parseScheduleRef_(movement['Destino']);
+  if (!originRef || !destinationRef) return null;
+
+  const originRows = getScheduleRowsMatchingRef_(scheduleRows, originRef);
+  const destinationRows = getScheduleRowsMatchingRef_(scheduleRows, destinationRef);
+  if (originRows.length !== 1 || destinationRows.length !== 1) return null;
+
+  const originSlots = getAssignedSlotsForName_(originRows[0].data, requesterName);
+  const destinationSlots = getAssignedSlotsForName_(destinationRows[0].data, memberName);
+  if (originSlots.length !== 1 || destinationSlots.length !== 1) return null;
+
+  // The receiving member must not already be scheduled on the source date, and
+  // the requester must not already be scheduled on the destination date.
+  if (isMemberScheduledOnDate_(memberName, originRef.Data, scheduleRows)) return null;
+  if (isMemberScheduledOnDate_(requesterName, destinationRef.Data, scheduleRows)) return null;
+
+  const requesterGender = genderGroupForSex_(requester['Sexo']);
+  const memberGender = genderGroupForSex_(member['Sexo']);
+  const originSlotGender = genderGroupForSlot_(originSlots[0]);
+  const destinationSlotGender = genderGroupForSlot_(destinationSlots[0]);
+  if (
+    !requesterGender ||
+    !memberGender ||
+    requesterGender !== memberGender ||
+    originSlotGender !== requesterGender ||
+    destinationSlotGender !== memberGender
+  ) {
+    return null;
+  }
+
+  return {
+    requester: requester,
+    originRef: originRef,
+    destinationRef: destinationRef,
+    originRow: originRows[0],
+    destinationRow: destinationRows[0],
+    originSlot: originSlots[0],
+    destinationSlot: destinationSlots[0]
+  };
+}
+
+function getScheduleRowsMatchingRef_(scheduleRows, ref) {
+  return scheduleRows.filter(function(item) {
+    return String(item.data['Tipo'] || '').trim() === ref.Tipo &&
+      normalizeDate_(item.data['Data']) === ref.Data;
+  });
+}
+
+function getAssignedSlotsForName_(scheduleData, memberName) {
+  const slots = ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'];
+  return slots.filter(function(slot) {
+    return normalizeOwnerName_(scheduleData[slot]) === memberName;
+  });
+}
+
+function isMemberScheduledOnDate_(memberName, date, scheduleRows) {
+  return scheduleRows.some(function(item) {
+    return normalizeDate_(item.data['Data']) === date &&
+      getAssignedSlotsForName_(item.data, memberName).length > 0;
+  });
+}
+
+function genderGroupForSex_(sex) {
+  const value = String(sex || '').trim().toLowerCase();
+  if (value === 'f' || value === 'female' || value === 'feminino' || value === 'mulher') {
+    return 'female';
+  }
+  if (value === 'm' || value === 'male' || value === 'masculino' || value === 'homem') {
+    return 'male';
+  }
+  return '';
+}
+
+function genderGroupForSlot_(slot) {
+  if (/^mulher(?:\s|$)/i.test(String(slot || '').trim())) return 'female';
+  if (/^homem(?:\s|$)/i.test(String(slot || '').trim())) return 'male';
+  return '';
+}
+
 function handleCreateMovimentacao_(body, usuarioNome) {
   // Owner is derived from authenticated member
   const mov = validateAndNormalizeMovimentacaoPayload_(body, usuarioNome, null);
@@ -786,6 +933,114 @@ function handleDeleteMovimentacoes_(body, usuarioNome) {
     usuario: usuarioNome,
     deletedRows: rows,
     items: items
+  }, 200);
+}
+
+function handleAcceptMatchingMovimentacao_(body, usuario) {
+  const rowNum = parseRowNumber_(body.row);
+  if (!rowNum) {
+    throw new Error('Campo "row" (número da linha >= 2) é obrigatório para aceitar uma movimentação.');
+  }
+
+  const movementSheet = getRequiredSheet_(SHEETS_API.MOVIMENTACOES);
+  const movement = readSingleRowAsObject_(movementSheet, rowNum);
+  if (!movement) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Essa solicitação não está mais disponível.',
+      code: 'MOVEMENT_NO_LONGER_ELIGIBLE'
+    }, 409);
+  }
+
+  // Sheet row numbers can shift after other requests are deleted. Require the
+  // client to echo the displayed request fields and fail closed on stale rows.
+  const expectedName = normalizeOwnerName_(body.Nome);
+  const expectedOrigin = String(body.Origem || '').trim();
+  const expectedDestination = String(body.Destino || '').trim();
+  if (
+    !expectedName ||
+    normalizeOwnerName_(movement['Nome']) !== expectedName ||
+    String(movement['Origem'] || '').trim() !== expectedOrigin ||
+    String(movement['Destino'] || '').trim() !== expectedDestination
+  ) {
+    return jsonResponse_({
+      ok: false,
+      error: 'A solicitação mudou desde que foi carregada. Atualize e tente novamente.',
+      code: 'STALE_MOVEMENT_REQUEST'
+    }, 409);
+  }
+
+  const memberName = normalizeOwnerName_(usuario['Nome']);
+  const scheduleRows = readSheetWithRowNumbers_(SHEETS_API.ESCALA);
+  const userRows = readSheetWithRowNumbers_(SHEETS_API.USUARIOS)
+    .filter(function(item) { return !isTruthy_(item.data['Desativado']); });
+  const usersByName = buildActiveUsersByName_(userRows);
+  const memberMatches = usersByName[memberName] || [];
+  if (memberMatches.length !== 1) {
+    return jsonResponse_({
+      ok: false,
+      error: 'O usuário autenticado não possui uma identidade única para aceitar trocas.',
+      code: 'AMBIGUOUS_MEMBER_NAME'
+    }, 409);
+  }
+
+  const member = memberMatches[0];
+  const eligible = getEligibleIncomingMovement_(movement, member, scheduleRows, usersByName);
+  if (!eligible) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Essa solicitação não combina mais com sua escala ou não permite uma troca segura.',
+      code: 'MOVEMENT_NO_LONGER_ELIGIBLE'
+    }, 409);
+  }
+
+  if (eligible.originRow.row === eligible.destinationRow.row) {
+    return jsonResponse_({
+      ok: false,
+      error: 'A origem e o destino não identificam eventos diferentes na escala.',
+      code: 'AMBIGUOUS_SCHEDULE_REFERENCE'
+    }, 409);
+  }
+
+  const scaleSheet = getRequiredSheet_(SHEETS_API.ESCALA);
+  const originUpdate = {};
+  originUpdate[eligible.originSlot] = member['Nome'];
+  const destinationUpdate = {};
+  destinationUpdate[eligible.destinationSlot] = eligible.requester['Nome'];
+  writeObjectToRow_(scaleSheet, eligible.originRow.row, originUpdate);
+  writeObjectToRow_(scaleSheet, eligible.destinationRow.row, destinationUpdate);
+
+  // A member's multiple destinations are alternatives for the same origin.
+  // Once one is accepted, remove the whole request group.
+  const originKey = eligible.originRef.Tipo + ':' + eligible.originRef.Data;
+  const requesterName = normalizeOwnerName_(eligible.requester['Nome']);
+  const rowsToDelete = readSheetWithRowNumbers_(SHEETS_API.MOVIMENTACOES)
+    .filter(function(item) {
+      const itemOrigin = parseScheduleRef_(item.data['Origem']);
+      return normalizeOwnerName_(item.data['Nome']) === requesterName &&
+        itemOrigin &&
+        itemOrigin.Tipo + ':' + itemOrigin.Data === originKey;
+    })
+    .map(function(item) { return item.row; });
+  if (rowsToDelete.indexOf(rowNum) < 0) rowsToDelete.push(rowNum);
+  rowsToDelete.sort(function(a, b) { return b - a; }).forEach(function(row) {
+    movementSheet.deleteRow(row);
+  });
+
+  return jsonResponse_({
+    ok: true,
+    recurso: 'movimentacoes',
+    acao: 'accept',
+    message: 'Troca aceita e aplicada à escala.',
+    deletedRows: rowsToDelete.slice().sort(function(a, b) { return a - b; }),
+    applied: {
+      solicitante: eligible.requester['Nome'],
+      aceitoPor: member['Nome'],
+      origem: originKey,
+      destino: eligible.destinationRef.Tipo + ':' + eligible.destinationRef.Data,
+      origemSlot: eligible.originSlot,
+      destinoSlot: eligible.destinationSlot
+    }
   }, 200);
 }
 

@@ -7,6 +7,7 @@ import type {
   EscalaItem,
   PedidoItem,
   MovimentacaoItem,
+  MatchingMovimentacaoItem,
   Usuario,
 } from './types';
 import {
@@ -16,6 +17,7 @@ import {
   loadCredentials,
   clearCredentials,
   hasValidCredentials,
+  isValidDeploymentTarget,
   updateTokenAfterRotation,
   isRotationDue,
 } from './credentials';
@@ -29,6 +31,8 @@ import {
   updatePedido as apiUpdatePedido,
   deletePedido as apiDeletePedido,
   createMovimentacoes as apiCreateMovimentacoes,
+  fetchMatchingMovimentacoes,
+  acceptMatchingMovimentacao as apiAcceptMatchingMovimentacao,
   deleteMovimentacoes as apiDeleteMovimentacoes,
   updateMovimentacao as apiUpdateMovimentacao,
   rotateAccessToken as apiRotateAccessToken,
@@ -46,6 +50,7 @@ interface SessionViewCache {
   escala: EscalaItem[];
   pedidos: PedidoItem[];
   movimentacoes: MovimentacaoItem[];
+  incomingMovimentacoes?: MatchingMovimentacaoItem[];
   savedAt: string;
 }
 
@@ -84,7 +89,8 @@ function readSessionViewCache(credentials: StoredCredentials): SessionViewCache 
       typeof cache.usuarioNome !== 'string' ||
       !Array.isArray(cache.escala) ||
       !Array.isArray(cache.pedidos) ||
-      !Array.isArray(cache.movimentacoes)
+      !Array.isArray(cache.movimentacoes) ||
+      (cache.incomingMovimentacoes !== undefined && !Array.isArray(cache.incomingMovimentacoes))
     ) {
       return null;
     }
@@ -135,6 +141,7 @@ export class AppStore {
   escala = $state<EscalaItem[]>([]);
   pedidos = $state<PedidoItem[]>([]);
   movimentacoes = $state<MovimentacaoItem[]>([]);
+  incomingMovimentacoes = $state<MatchingMovimentacaoItem[]>([]);
   _usuarios = $state<Usuario[]>([]);
   
   // UI state
@@ -174,6 +181,7 @@ export class AppStore {
       escala: this.escala,
       pedidos: this.pedidos,
       movimentacoes: this.movimentacoes,
+      incomingMovimentacoes: this.incomingMovimentacoes,
     });
   }
 
@@ -219,6 +227,7 @@ export class AppStore {
             this.error = 'Link de convite inválido. Solicite um novo convite ao administrador.';
             clearCredentials();
             clearSessionViewCaches();
+            this.incomingMovimentacoes = [];
             this.isLoading = false;
             return;
           }
@@ -242,6 +251,7 @@ export class AppStore {
           this.escala = cachedView.escala;
           this.pedidos = cachedView.pedidos;
           this.movimentacoes = cachedView.movimentacoes;
+          this.incomingMovimentacoes = cachedView.incomingMovimentacoes || [];
           // Render the last session immediately, then refresh it in the background.
           this.isLoading = false;
         }
@@ -286,6 +296,7 @@ export class AppStore {
           this.escala = [];
           this.pedidos = [];
           this.movimentacoes = [];
+          this.incomingMovimentacoes = [];
           this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
           return;
         } else {
@@ -313,6 +324,7 @@ export class AppStore {
         if (!usuariosResponse.ok) throw new Error(usuariosResponse.error || 'Erro ao carregar usuários');
         this.pedidos = pedidosResponse.data || [];
         this.movimentacoes = movResponse.data || [];
+        this.incomingMovimentacoes = [];
         this._usuarios = usuariosResponse.data || [];
       } else if (this.role === 'support') {
         const pedidosResponse = await fetchPedidos(this.credentials, { 
@@ -328,6 +340,7 @@ export class AppStore {
             this.escala = [];
             this.pedidos = [];
             this.movimentacoes = [];
+            this.incomingMovimentacoes = [];
             this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
             return;
           }
@@ -335,10 +348,14 @@ export class AppStore {
         }
         this.pedidos = pedidosResponse.data || [];
         this.movimentacoes = [];
+        this.incomingMovimentacoes = [];
       } else if (this.role === 'member') {
-        const movResponse = await fetchMovimentacoes(this.credentials, { 
-          nome: this.usuarioNome || undefined 
-        });
+        const [movResponse, incomingResponse] = await Promise.all([
+          fetchMovimentacoes(this.credentials, {
+            nome: this.usuarioNome || undefined,
+          }),
+          fetchMatchingMovimentacoes(this.credentials),
+        ]);
         if (!movResponse.ok) {
           if (isDefinitiveAuthError(movResponse)) {
             clearCredentials();
@@ -349,12 +366,30 @@ export class AppStore {
             this.escala = [];
             this.pedidos = [];
             this.movimentacoes = [];
+            this.incomingMovimentacoes = [];
             this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
             return;
           }
           throw new Error(movResponse.error || 'Erro ao carregar suas movimentações');
         }
+        if (!incomingResponse.ok) {
+          if (isDefinitiveAuthError(incomingResponse)) {
+            clearCredentials();
+            clearSessionViewCaches();
+            this.credentials = null;
+            this.role = null;
+            this.usuarioNome = null;
+            this.escala = [];
+            this.pedidos = [];
+            this.movimentacoes = [];
+            this.incomingMovimentacoes = [];
+            this.error = 'Credenciais inválidas ou revogadas. Por favor, solicite um novo convite.';
+            return;
+          }
+          throw new Error(incomingResponse.error || 'Erro ao carregar solicitações compatíveis');
+        }
         this.movimentacoes = movResponse.data || [];
+        this.incomingMovimentacoes = incomingResponse.data || [];
         this.pedidos = [];
       }
 
@@ -385,9 +420,9 @@ export class AppStore {
       const result = await fetchDeployment(this.credentials);
       if (!result.ok) return;
 
-      const nextDeployment = String(
-        result.deployment_id || result.deployment_url || ''
-      ).trim();
+      const nextDeployment = [result.deployment_id, result.deployment_url]
+        .map((value) => String(value || '').trim())
+        .find(isValidDeploymentTarget) || '';
       if (!nextDeployment || nextDeployment === this.credentials.deployment_id) return;
 
       const previous = this.credentials;
@@ -467,6 +502,7 @@ export class AppStore {
     this.escala = [];
     this.pedidos = [];
     this.movimentacoes = [];
+    this.incomingMovimentacoes = [];
     this.error = null;
   }
   
@@ -611,6 +647,35 @@ export class AppStore {
         ),
       ).length;
       return recorded;
+    } finally {
+      this.endDataAction();
+    }
+  }
+
+  async acceptMatchingMovimentacao(
+    movement: MatchingMovimentacaoItem,
+  ): Promise<boolean> {
+    if (!this.credentials) return false;
+
+    this.beginDataAction();
+    this.error = null;
+    try {
+      const result = await apiAcceptMatchingMovimentacao(this.credentials, movement);
+      if (result.ok) {
+        await this.loadDataAndRotate();
+        return true;
+      }
+
+      const failureMessage = result.error || 'Não foi possível aceitar a troca';
+      await this.loadDataAndRotate();
+      this.error = failureMessage;
+      return false;
+    } catch (err) {
+      this.handleError(err);
+      const failureMessage = this.error || 'Não foi possível aceitar a troca';
+      await this.loadDataAndRotate();
+      this.error = failureMessage;
+      return false;
     } finally {
       this.endDataAction();
     }

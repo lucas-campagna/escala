@@ -184,12 +184,11 @@ classDiagram
 ```
 
 `Origem` and `Destino` are composite references to a schedule entry, not
-date-only values. At the API boundary, each should carry both fields, for
-example `{ "Tipo": "...", "Data": "YYYY-MM-DD" }`. The current movement API
-still accepts dates only and must be updated to match. `Membros.Nome Completo`
-remains in the sheet but is not used by the app; schedule names use `Nome`.
+date-only values. They are stored as `Tipo:YYYY-MM-DD` strings, preserving both
+parts of the schedule key. `Membros.Nome Completo` remains in the sheet but is
+not used by the app; schedule names use `Nome`.
 
-## 5. User actions and manual scheduling boundary
+## 5. Member-approved swaps and manual request processing
 
 ```mermaid
 flowchart LR
@@ -199,9 +198,13 @@ flowchart LR
 
     Member["Member"] -->|"Request movement<br/>Origem=(Tipo, Data)<br/>Destino=(Tipo, Data)"| API
     API -->|"append pending request<br/>and enforce owner permissions"| MoveSheet["Movimentações pending queue"]
+    MoveSheet --> Matching["Match exact destination<br/>check both swap dates<br/>and gender-compatible slots"]
+    Matching -->|"eligible requests only"| Member
+    Member -->|"Explicitly accept"| API
+    API -->|"Revalidate under lock<br/>exchange the two assignments<br/>remove accepted request group"| ScheduleSheet
 
     PedidoSheet -->|"Manual processing"| Operator["Human operator"]
-    MoveSheet -->|"Manual processing"| Operator
+    MoveSheet -->|"Unaccepted requests may be processed manually"| Operator
     Operator -->|"Processed result"| ScheduleSheet["Escala sheet"]
     ScheduleSheet -->|"Read on refresh"| API
     API --> SupportView["Support: date + count"]
@@ -209,16 +212,19 @@ flowchart LR
 
 ```
 
-Every row in `Pedidos` and `Movimentações` is pending. Processing is manual;
-the result is represented in `Escala`, and the processed item should leave the
-pending queue. Creating either request does not directly change `Escala`.
+Every row in `Pedidos` and `Movimentações` is pending. Creating a request does
+not directly change `Escala`. A compatible member may explicitly accept a
+movement, which exchanges same-gender schedule slots and removes that request
+and its alternative destinations for the same origin. Ignoring a request does
+not change it; unaccepted requests may still be handled by the operator.
 
 ## 6. Implementation gaps represented by these diagrams
 
 - The API must enforce role and record ownership; frontend routing is not a
-  security boundary. Each user may edit or delete only their own requests.
-- Movement API fields must change from date-only values to composite
-  (`Tipo`, `Data`) references.
+  security boundary. Members may edit or delete only their own requests and
+  accept only requests that currently match their schedule.
+- The member-facing matching endpoint must not expose requests that are not
+  eligible for that authenticated member.
 - `Membros.Nome Completo` is not used by the app; display names come from
   `Membros.Nome` as stored in `Escala`.
 - The 30-minute interval is a frontend rotation cadence only. The backend token

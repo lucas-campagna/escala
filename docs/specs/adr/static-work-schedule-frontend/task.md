@@ -3,8 +3,8 @@
 Owner: Specialist
 Source of truth: `spec.md`, `acceptance-criteria.md`, `design.md`, `evidence.md`
 
-**Status:** Planning only. All tasks are unchecked; implementation has not
-started.
+**Status:** The existing app is implemented; this feature update is in progress.
+Browser and release evidence remains outstanding.
 
 ## Review slices
 
@@ -19,6 +19,10 @@ started.
   static scaffold, invite handling, GET-first rendering, then rotation.
 - [ ] [Specialist] Add role views and request lists/forms for AC-7, AC-8, and
   AC-10.
+- [ ] [Specialist] Add member schedule/request view switching and server-filtered
+  incoming matches for AC-13.
+- [ ] [Specialist] Add locked, revalidated member acceptance and swap coverage
+  for AC-14.
 - [ ] [Specialist] Enforce server-side authorization and ownership for AC-9.
 - [ ] [Specialist] Add static Pages build/configuration for AC-11.
 - [ ] [Specialist] Attach automated, browser, and manual evidence to
@@ -38,6 +42,8 @@ started.
 - [ ] AC-10: Pending queue semantics
 - [ ] AC-11: Responsive static GitHub Pages deployment
 - [ ] AC-12: Browser-level API/CORS proof
+- [ ] AC-13: Member request views and safe matching
+- [ ] AC-14: Explicit member acceptance applies a compatible swap
 
 ## Suggested implementation order
 
@@ -47,8 +53,8 @@ started.
 3. Create the static Svelte scaffold and GitHub Pages base-path build.
 4. Implement invitation/localStorage and GET-first-then-rotate flow.
 5. Implement role views, schedule display, request lists, and forms.
-6. Update Apps Script/Swagger for composite movement references and owner-only
-   CRUD; verify role authorization and own-only list filtering.
+6. Add the scoped matching endpoint and locked member-accept action; verify
+   both swap-date, exact-entry, and gender rules.
 7. Add failure handling, accessibility checks, standard browser integration
    tests, and deployment evidence.
 

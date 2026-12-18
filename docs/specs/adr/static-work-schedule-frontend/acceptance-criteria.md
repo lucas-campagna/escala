@@ -41,21 +41,24 @@ the criteria.
   with `Suporte = FALSE`, when the schedule loads, then the app shows names
   already present in `Escala` and does not use `Membros.Nome Completo`. A
   movement request identifies both `Origem` and `Destino` with the canonical
-  `Tipo:YYYY-MM-DD` format, and the user sees only their own movement requests.
-  Apps Script derives `Movimentações.Nome` from the authenticated member's
-  `Membros.Nome`.
+  `Tipo:YYYY-MM-DD` format. The user sees their own movement requests and only
+  the eligible incoming requests defined in AC-13. Apps Script derives
+  `Movimentações.Nome` from the authenticated member's `Membros.Nome`.
 - **AC-9 — Request ownership:** Given a user attempts to edit or delete a
   request created by another user, when the Apps Script API handles the
   request, then the operation is denied server-side. Ownership is resolved by
   validating the current access token against `Membros` and matching that
   member's `Nome` to `Pedidos.Requerente` or `Movimentações.Nome`; the rotating
-  token itself is not stored as the owner. The frontend is not the
-  authorization boundary.
+  token itself is not stored as the owner. A member may accept another user's
+  movement only through the dedicated, server-validated matching action. The
+  frontend is not the authorization boundary.
 - **AC-10 — Pending queues:** Given a row exists in `Pedidos` or
   `Movimentações`, when the app lists requests, then it presents only that
-  authenticated member's rows as pending. Processing is manual; the processed
-  result is represented in `Escala` and the processed item leaves the pending
-  queue. No status column is introduced for this workflow.
+  authenticated member's own rows as pending, except that eligible incoming
+  movement requests may be shown to their matching recipients. An explicitly
+  accepted movement is applied to `Escala` and removed from the pending queue;
+  ignored or unaccepted requests remain pending for other processing. No status
+  column is introduced for this workflow.
 - **AC-11 — Static mobile experience:** Given the app is built for GitHub Pages,
   when opened at `https://lucas-campagna.github.io/escala/` on a phone or
   desktop, then its static assets load under the repository base path, layouts
@@ -66,6 +69,22 @@ the criteria.
   JSON `ok` and `status` fields rather than relying only on transport-level
   HTTP status. CORS is an accepted integration assumption; no proxy or separate
   CORS investigation is added.
+- **AC-13 — Member request views and matching:** Given an authenticated
+  schedule member, when they open the member view, then they can switch between
+  all scheduled days, their own swap requests, and incoming matching requests.
+  An incoming request is returned only when its exact destination (`Tipo`,
+  `Data`) matches one of the member's assignments, the member has no assignment
+  on the request's source date, the requester has no assignment on the
+  destination date, and requester/recipient sex matches the gender group of
+  both occupied slots. Other members' unrelated requests are not exposed.
+  Ignoring an ask makes no change to it.
+- **AC-14 — Explicit member acceptance:** Given an eligible incoming request,
+  when the matching member confirms acceptance, then Apps Script rechecks the
+  request and eligibility under the mutation lock, swaps the two members in
+  their current compatible source/destination slots, and removes the accepted
+  request plus the requester's other destination options for the same origin.
+  A stale, cross-gender, or double-scheduling request fails without changing
+  `Escala`.
 
 ## Generic review prompts
 

@@ -25,8 +25,9 @@ connection/landing view and the two role-specific views described in
   AC-11.
 - Update the backend/API contract where required for AC-8 through AC-10 and
   prove browser connectivity for AC-12.
-- Keep requests as manually processed pending queues; do not automate
-  scheduling.
+- Keep newly submitted requests pending. A compatible member's explicit
+  acceptance applies a movement swap; ignoring it leaves the request pending.
+  `Pedido` processing remains manual.
 
 ## Constraints to preserve
 
@@ -37,11 +38,12 @@ connection/landing view and the two role-specific views described in
 - The frontend performs the initial/data GET and updates the UI before rotating
   a token. The frontend rotates every 30 minutes; Apps Script does not expire
   tokens by age.
-- Users see and can edit/delete only their own requests. Resolve ownership from
-  the current access token to `Membros.Nome`, bound to `Requerente` or
-  `Movimentações.Nome`; enforce this in Apps Script.
-- All rows in `Pedidos` and `Movimentações` are pending; processed outcomes
-  belong in `Escala`.
+- Users see and can edit/delete only their own requests, except that members
+  may see only incoming movement requests that match their schedule and pass
+  server-side date/gender checks. Resolve ownership from the current access
+  token and enforce it in Apps Script.
+- All rows in `Pedidos` and `Movimentações` are pending; an accepted movement
+  or manually processed request updates `Escala` and leaves the pending queue.
 - Do not use `Membros.Nome Completo`; show the names already present in
   `Escala`.
 - The PO authorizes deploying the GitHub Pages site after release checks pass.
@@ -50,9 +52,9 @@ connection/landing view and the two role-specific views described in
 
 - Users/reviewers: support users, members, product owner/operator
 - Stack/repo area: `appscript/`, `docs/`, and a new static frontend area
-- Main risks: bearer credentials in URLs and localStorage; current backend CRUD
-  is not ownership-restricted; current movement API only accepts dates; duplicate
-  `Membros.Nome` values could make name-based ownership ambiguous
+- Main risks: bearer credentials in URLs and localStorage; movement acceptance
+  must revalidate current assignments and gender under a mutation lock; duplicate
+  member names could make name-based ownership ambiguous
 
 ## Review decision
 

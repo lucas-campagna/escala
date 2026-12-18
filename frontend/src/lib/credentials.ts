@@ -4,6 +4,43 @@
 import type { StoredCredentials } from './types';
 
 const STORAGE_KEY = 'escala_credentials_v1';
+const DEPLOYMENT_ID_PATTERN = /^[A-Za-z0-9_-]{20,}$/;
+
+/**
+ * Accept a raw Apps Script deployment ID or a stable Web App URL.
+ * Reject short placeholders such as "Page" before they become API URLs.
+ */
+export function isValidDeploymentTarget(value: unknown): boolean {
+  const target = String(value ?? '').trim();
+  if (!target) return false;
+
+  let deploymentId = target;
+  if (/^https?:\/\//i.test(target)) {
+    let url: URL;
+    try {
+      url = new URL(target);
+    } catch {
+      return false;
+    }
+
+    if (
+      url.protocol !== 'https:' ||
+      url.hostname.toLowerCase() !== 'script.google.com' ||
+      url.search ||
+      url.hash
+    ) {
+      return false;
+    }
+
+    const match = url.pathname.match(
+      /^\/(?:macros(?:\/u\/\d+)?|a\/macros\/[^/]+)\/s\/([A-Za-z0-9_-]+)\/(?:exec|dev)\/?$/i,
+    );
+    if (!match) return false;
+    deploymentId = match[1];
+  }
+
+  return DEPLOYMENT_ID_PATTERN.test(deploymentId);
+}
 
 /**
  * Decodes a base64url-encoded string
@@ -29,7 +66,7 @@ export function parseInvitationToken(tokenParam: string): { deployment_id: strin
     if (sep <= 0) return null;
     const deployment_id = decoded.slice(0, sep).trim();
     const access_token = decoded.slice(sep + 1).trim();
-    if (!deployment_id || !access_token) {
+    if (!isValidDeploymentTarget(deployment_id) || !access_token) {
       return null;
     }
     return { deployment_id, access_token };
@@ -73,7 +110,11 @@ export function loadCredentials(): StoredCredentials | null {
     const parsed = JSON.parse(stored) as StoredCredentials;
     
     // Validate required fields
-    if (!parsed.deployment_id || !parsed.access_token || !parsed.access_token_rotated_at) {
+    if (
+      !isValidDeploymentTarget(parsed.deployment_id) ||
+      !parsed.access_token ||
+      !parsed.access_token_rotated_at
+    ) {
       return null;
     }
     
@@ -96,7 +137,10 @@ export function clearCredentials(): void {
  * Checks if credentials are valid (have all required fields)
  */
 export function hasValidCredentials(creds: StoredCredentials | null): creds is StoredCredentials {
-  return !!creds && !!creds.deployment_id && !!creds.access_token && !!creds.access_token_rotated_at;
+  return !!creds &&
+    isValidDeploymentTarget(creds.deployment_id) &&
+    !!creds.access_token &&
+    !!creds.access_token_rotated_at;
 }
 
 /**
@@ -127,7 +171,9 @@ export function isRotationDue(creds: StoredCredentials): boolean {
  */
 export function buildApiUrl(deploymentId: string): string {
   const value = String(deploymentId || '').trim();
-  if (!value) return '';
+  if (!isValidDeploymentTarget(value)) {
+    throw new Error('Implantação do Apps Script inválida. Solicite um novo convite ao administrador.');
+  }
   if (/^https?:\/\//i.test(value)) {
     return value;
   }

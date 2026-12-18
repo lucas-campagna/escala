@@ -12,8 +12,8 @@ in `acceptance-criteria.md` (AC-1, AC-2, ...).
 
 Build a static, mobile-first Svelte frontend for viewing the schedule and
 submitting user-owned requests. The app has a public landing/setup view, a
-support view, and a member view. The frontend does not schedule or approve
-requests.
+support view, and a member view. A member may explicitly accept an eligible
+same-gender movement request; only that explicit action updates the schedule.
 
 ## Primary users [PO]
 
@@ -40,8 +40,9 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
 
 ## Non-goals [PO]
 
-- Automatically converting a `Pedido` or `Movimentação` into a schedule change.
-- Approval/rejection workflows or request-status columns.
+- Automatically converting a `Pedido` into a schedule change.
+- Automatically accepting a movement request without the receiving member's
+  consent, a separate rejection action, or request-status columns.
 - Backend token expiration based on time.
 - Using or resolving `Membros.Nome Completo`.
 - Replacing Apps Script/Sheets with a server, database, OAuth provider, or
@@ -58,11 +59,19 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
   existing field.
 - `Escala` entries are identified by the composite key (`Tipo`, `Data`).
 - `Origem` and `Destino` each carry both `Tipo` and `Data`.
-- Requests are visible only to their owner. The current access token resolves
-  the authenticated `Membros` row; `Membros.Nome` is the canonical owner value,
-  bound to `Pedidos.Requerente` and `Movimentações.Nome`.
-- All rows in the two request sheets are pending. Manual processing records the
-  result in `Escala` and removes the processed request from the pending queue.
+- Users see their own requests. A member may additionally see only incoming
+  `Movimentações` that match their schedule and pass server-side eligibility
+  checks. The current access token resolves the authenticated member; their
+  `Nome` is the canonical owner value, bound to `Pedidos.Requerente` and
+  `Movimentações.Nome`.
+- All rows in the two request sheets are pending. An explicitly accepted
+  movement swaps the compatible assignments in `Escala` and removes that
+  request and its same-origin alternatives. Ignoring it leaves it pending;
+  other unaccepted requests may still be processed by the operator.
+- A matching destination is the exact (`Tipo`, `Data`) schedule entry. The
+  receiving member must have no assignment on the source date, the requester
+  must have no assignment on the destination date, and both members' sexes
+  must match the gender group of their assigned slots.
 - Support sees schedule type/date/count without names. Members see the schedule
   names from `Escala`.
 - Rotation cadence is 30 minutes on the frontend only. After the interval is
@@ -86,11 +95,11 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
 - Existing `api.gs` rotation changes the `Membros.Access Token` value and has a
   five-minute, rotate-only retry path for the previous token. The 30-minute
   interval is not enforced by the backend.
-- Existing movement handlers treat `Origem` and `Destino` as date strings.
-  They must support the canonical `Tipo:YYYY-MM-DD` composite string.
-- Existing request update/delete handlers use sheet row numbers and do not
-  enforce ownership. Server-side ownership checks and safe record identity are
-  required before exposing mutations.
+- Movement handlers use the canonical `Tipo:YYYY-MM-DD` composite string for
+  `Origem` and `Destino`.
+- The matching GET is scoped to the authenticated member. Acceptance must
+  re-read and compare the displayed request fields, then revalidate schedule,
+  date, and gender eligibility under the request mutation lock.
 - Authenticate the current token against `Membros`, then derive owner identity
   from that member's `Nome`. Set `Requerente`/`Nome` server-side and scope
   request reads and mutations to that owner; do not persist a rotating access
@@ -103,7 +112,8 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
 
 ### Product risks [PO]
 
-- Users may mistake a submitted request for a completed schedule change.
+- Users may mistake a submitted request for a completed schedule change; the UI
+  must explain that only explicit acceptance applies it.
 - The public invite URL and browser storage expose bearer credentials to anyone
   who obtains the link or can run script on the app origin; this risk is
   accepted.
@@ -115,8 +125,9 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
   is blocked and work must stop for a product/technical decision.
 - A failed response after token rotation can leave the browser holding the
   previous token; retry behavior depends on the temporary Apps Script cache.
-- Without stable request identity and owner data, row-based CRUD can target a
-  different request after sheet edits or sorting.
+- Without stable request identity, row-based actions can target a different
+  request after sheet edits or sorting; acceptance echoes the displayed request
+  fields and fails closed if the row has changed.
 - If `Membros.Nome` is duplicated, owner checks using `Requerente`/`Nome` are
   ambiguous; the API must fail closed rather than authorize an uncertain row.
 - Movement references can be ambiguous or invalid unless the backend validates
@@ -131,7 +142,8 @@ Covered by `acceptance-criteria.md`. Each AC must map to at least one task in
   before rotation.
 - Do not add a backend age-based token expiry.
 - Do not use `Nome Completo`.
-- Do not implement schedule approval/conversion or request-status fields.
+- Do not apply a movement until a matching member explicitly accepts it.
+- Do not add a separate reject action or request-status fields.
 
 ## Open questions
 

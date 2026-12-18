@@ -41,6 +41,10 @@ export interface MovimentacaoItem {
   row?: number;
 }
 
+export interface MatchingMovimentacaoItem extends MovimentacaoItem {
+  row: number;
+}
+
 export interface ScheduleRef {
   Tipo: string;
   Data: string; // YYYY-MM-DD

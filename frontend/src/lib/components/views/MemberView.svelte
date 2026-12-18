@@ -3,6 +3,7 @@
     AlertCircle,
     ArrowRightLeft,
     Calendar,
+    Check,
     ChevronLeft,
     ChevronRight,
     Loader2,
@@ -19,10 +20,16 @@
     parseScheduleRef,
     validateOrigemOwnership,
   } from '../../scheduleRef';
-  import type { EscalaItem, ScheduleRef } from '../../types';
+  import type {
+    EscalaItem,
+    MatchingMovimentacaoItem,
+    MovimentacaoItem,
+    ScheduleRef,
+  } from '../../types';
 
   type ScheduleSlot = 'Mulher 1' | 'Mulher 2' | 'Homem 1' | 'Homem 2';
   type GenderTone = 'female' | 'male';
+  type MemberView = 'schedule' | 'mine' | 'matching';
 
   type CalendarCell =
     | { kind: 'empty'; key: string }
@@ -38,10 +45,12 @@
   const scheduleSlots: ScheduleSlot[] = ['Mulher 1', 'Mulher 2', 'Homem 1', 'Homem 2'];
   const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
+  let activeView = $state<MemberView>('schedule');
   let showCalendar = $state(false);
   let showCancelDialog = $state(false);
   let isSubmitting = $state(false);
   let isCancelling = $state(false);
+  let acceptingRow = $state<number | null>(null);
   let formErrors = $state<Record<string, string>>({});
   let selectedDestinationDate = $state('');
   let calendarYear = $state(new Date().getFullYear());
@@ -56,6 +65,17 @@
   let mySchedule = $derived.by(() =>
     appStore.escala.filter((item) => getMemberAssignments(item).length > 0),
   );
+
+  let myRequestsByOrigin = $derived.by(() => {
+    const groups = new Map<string, MovimentacaoItem[]>();
+    for (const movement of appStore.movimentacoes) {
+      const requests = groups.get(movement.Origem) || [];
+      requests.push(movement);
+      groups.set(movement.Origem, requests);
+    }
+
+    return Array.from(groups, ([origin, requests]) => ({ origin, requests }));
+  });
 
   let memberGenderTone = $derived.by((): GenderTone => {
     const memberSlot = mySchedule.flatMap((item) => getMemberAssignments(item))[0];
@@ -324,7 +344,11 @@
   }
 
   function openCancelDialog(item: EscalaItem): void {
-    cancelOrigin = createScheduleRef(item.Tipo, item.Data);
+    openCancelDialogForOrigin(createScheduleRef(item.Tipo, item.Data));
+  }
+
+  function openCancelDialogForOrigin(origin: string): void {
+    cancelOrigin = origin;
     cancellationError = '';
     showCancelDialog = true;
   }
@@ -377,6 +401,18 @@
     const month = String(monthIndex + 1).padStart(2, '0');
     const date = String(day).padStart(2, '0');
     return `${year}-${month}-${date}`;
+  }
+
+  async function acceptIncomingRequest(movement: MatchingMovimentacaoItem): Promise<void> {
+    const message = `Ao aceitar, você ficará escalado em ${formatScheduleRef(movement.Origem)} e ${movement.Nome} passará para ${formatScheduleRef(movement.Destino)}. A escala será atualizada imediatamente. Continuar?`;
+    if (!confirm(message)) return;
+
+    acceptingRow = movement.row;
+    try {
+      await appStore.acceptMatchingMovimentacao(movement);
+    } finally {
+      acceptingRow = null;
+    }
   }
 
   function calendarCellClass(cell: Extract<CalendarCell, { kind: 'day' }>): string {
@@ -478,75 +514,207 @@
         <Loader2 class="h-8 w-8 animate-spin text-primary" />
         <span class="sr-only">Carregando...</span>
       </div>
-    {:else if mySchedule.length === 0}
-      <div class="rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
-        <Calendar class="mx-auto mb-4 h-12 w-12 opacity-50" />
-        <p>Você não está escalado em nenhum evento.</p>
-      </div>
     {:else}
-      <div class="space-y-3">
-        {#each mySchedule as item (item.row)}
-          {@const pendingMovement = hasPendingMovement(item)}
-          <Card className="overflow-hidden">
-            <div class="flex items-start justify-between gap-4 p-4">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2 font-medium">
-                  <Calendar class="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span>{item.Tipo}</span>
-                </div>
-                <div class="mb-2 mt-1 text-sm text-muted-foreground">
-                  {formatDateDisplay(item.Data)}
-                </div>
-
-                <div class="flex flex-wrap gap-2">
-                  {#each scheduleSlots as slot}
-                    {#if item[slot]}
-                      <span
-                        class={getNamePillClass(item, slot)}
-                        title={getNamePillTitle(item, slot)}
-                      >
-                        {item[slot]}
-                      </span>
-                    {/if}
-                  {/each}
-                </div>
-              </div>
-
-              {#if pendingMovement}
-                <button
-                  type="button"
-                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  aria-label={`Cancelar solicitações para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
-                  title="Cancelar solicitações de troca deste dia"
-                  onclick={() => openCancelDialog(item)}
-                >
-                  <X class="h-5 w-5" />
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  aria-label={`Solicitar troca para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
-                  title="Solicitar troca deste dia"
-                  onclick={() => openSwitchCalendar(item)}
-                >
-                  <ArrowRightLeft class="h-5 w-5" />
-                </button>
-              {/if}
-            </div>
-          </Card>
-        {/each}
+      <div
+        class="grid grid-cols-3 gap-1 rounded-full border border-border bg-muted p-1"
+        role="group"
+        aria-label="Visualizações da escala"
+      >
+        <button
+          type="button"
+          class={`flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-sm ${activeView === 'schedule' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-white hover:text-foreground'}`}
+          aria-label="Todos os dias escalados"
+          aria-pressed={activeView === 'schedule'}
+          onclick={() => (activeView = 'schedule')}
+        >
+          <span class="sm:hidden">Escala</span>
+          <span class="hidden sm:inline">Dias escalados</span>
+          <span class="rounded-full bg-background/70 px-1.5 py-0.5 text-[10px]">{mySchedule.length}</span>
+        </button>
+        <button
+          type="button"
+          class={`flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-sm ${activeView === 'mine' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-white hover:text-foreground'}`}
+          aria-label="Minhas solicitações de troca"
+          aria-pressed={activeView === 'mine'}
+          onclick={() => (activeView = 'mine')}
+        >
+          <span class="sm:hidden">Minhas</span>
+          <span class="hidden sm:inline">Minhas trocas</span>
+          <span class="rounded-full bg-background/70 px-1.5 py-0.5 text-[10px]">{appStore.movimentacoes.length}</span>
+        </button>
+        <button
+          type="button"
+          class={`flex min-w-0 items-center justify-center gap-1.5 rounded-full px-2 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-sm ${activeView === 'matching' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-white hover:text-foreground'}`}
+          aria-label="Solicitações compatíveis para aceitar"
+          aria-pressed={activeView === 'matching'}
+          onclick={() => (activeView = 'matching')}
+        >
+          <span class="sm:hidden">Aceitar</span>
+          <span class="hidden sm:inline">Para aceitar</span>
+          <span class="rounded-full bg-background/70 px-1.5 py-0.5 text-[10px]">{appStore.incomingMovimentacoes.length}</span>
+        </button>
       </div>
 
-      <Alert variant="warning" onDismiss={() => {}}>
-        <AlertCircle class="h-4 w-4" />
-        <div class="text-sm">
-          <p class="font-medium">Importante:</p>
-          <p>
-            Solicitações de troca ficam pendentes até serem processadas manualmente pelo operador.
+      {#if activeView === 'schedule'}
+        {#if mySchedule.length === 0}
+          <div class="rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
+            <Calendar class="mx-auto mb-4 h-12 w-12 opacity-50" />
+            <p>Você não está escalado em nenhum evento.</p>
+          </div>
+        {:else}
+          <div class="space-y-3">
+            {#each mySchedule as item (item.row)}
+              {@const pendingMovement = hasPendingMovement(item)}
+              <Card className="overflow-hidden">
+                <div class="flex items-start justify-between gap-4 p-4">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 font-medium">
+                      <Calendar class="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span>{item.Tipo}</span>
+                    </div>
+                    <div class="mb-2 mt-1 text-sm text-muted-foreground">
+                      {formatDateDisplay(item.Data)}
+                    </div>
+
+                    <div class="flex flex-wrap gap-2">
+                      {#each scheduleSlots as slot}
+                        {#if item[slot]}
+                          <span
+                            class={getNamePillClass(item, slot)}
+                            title={getNamePillTitle(item, slot)}
+                          >
+                            {item[slot]}
+                          </span>
+                        {/if}
+                      {/each}
+                    </div>
+                  </div>
+
+                  {#if pendingMovement}
+                    <button
+                      type="button"
+                      class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      aria-label={`Cancelar solicitações para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
+                      title="Cancelar solicitações de troca deste dia"
+                      onclick={() => openCancelDialog(item)}
+                    >
+                      <X class="h-5 w-5" />
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      aria-label={`Solicitar troca para ${item.Tipo}, ${formatDateDisplay(item.Data)}`}
+                      title="Solicitar troca deste dia"
+                      onclick={() => openSwitchCalendar(item)}
+                    >
+                      <ArrowRightLeft class="h-5 w-5" />
+                    </button>
+                  {/if}
+                </div>
+              </Card>
+            {/each}
+          </div>
+
+          <Alert variant="warning" onDismiss={() => {}}>
+            <AlertCircle class="h-4 w-4" />
+            <div class="text-sm">
+              <p class="font-medium">Importante:</p>
+              <p>
+                Suas solicitações ficam pendentes até um membro compatível aceitá-las. Ao aceitar, a escala é atualizada imediatamente.
+              </p>
+            </div>
+          </Alert>
+        {/if}
+      {:else if activeView === 'mine'}
+        {#if myRequestsByOrigin.length === 0}
+          <div class="rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
+            <ArrowRightLeft class="mx-auto mb-4 h-12 w-12 opacity-50" />
+            <p>Você não tem solicitações de troca pendentes.</p>
+          </div>
+        {:else}
+          <div class="space-y-3">
+            {#each myRequestsByOrigin as group (group.origin)}
+              <Card className="overflow-hidden">
+                <div class="flex items-start justify-between gap-4 p-4">
+                  <div class="min-w-0 flex-1 space-y-3">
+                    <div>
+                      <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Origem</p>
+                      <p class="mt-1 font-medium">{formatScheduleRef(group.origin)}</p>
+                    </div>
+                    <div class="space-y-2">
+                      {#each group.requests as request (request.row ?? request.Destino)}
+                        <div class="flex items-start gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+                          <ArrowRightLeft class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                          <span>Trocar por {formatScheduleRef(request.Destino)}</span>
+                        </div>
+                      {/each}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    aria-label={`Cancelar solicitações de troca para ${formatScheduleRef(group.origin)}`}
+                    title="Cancelar todas as opções desta origem"
+                    onclick={() => openCancelDialogForOrigin(group.origin)}
+                  >
+                    <X class="h-5 w-5" />
+                  </button>
+                </div>
+              </Card>
+            {/each}
+          </div>
+        {/if}
+      {:else}
+        {#if appStore.incomingMovimentacoes.length === 0}
+          <div class="rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
+            <Check class="mx-auto mb-4 h-12 w-12 opacity-50" />
+            <p>Não há solicitações compatíveis com seus dias escalados.</p>
+          </div>
+        {:else}
+          <div class="space-y-3">
+            {#each appStore.incomingMovimentacoes as movement (movement.row)}
+              <Card className="overflow-hidden">
+                <div class="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 font-medium">
+                      <ArrowRightLeft class="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span>{movement.Nome} solicita uma troca</span>
+                    </div>
+                    <p class="mt-2 text-sm text-muted-foreground">
+                      Origem: {formatScheduleRef(movement.Origem)}
+                    </p>
+                    <p class="text-sm text-muted-foreground">
+                      Destino: {formatScheduleRef(movement.Destino)}
+                    </p>
+                    <p class="mt-2 text-sm">
+                      Ao aceitar, você ficará na origem e {movement.Nome} irá para o destino.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Aceitar a troca solicitada por ${movement.Nome}`}
+                    disabled={acceptingRow !== null || appStore.isSyncing}
+                    onclick={() => acceptIncomingRequest(movement)}
+                  >
+                    {#if acceptingRow === movement.row}
+                      <Loader2 class="h-4 w-4 animate-spin" />
+                      Aplicando...
+                    {:else}
+                      <Check class="h-4 w-4" />
+                      Aceitar
+                    {/if}
+                  </button>
+                </div>
+              </Card>
+            {/each}
+          </div>
+          <p class="text-center text-sm text-muted-foreground">
+            Você pode ignorar uma solicitação; ela continuará pendente para outros membros compatíveis.
           </p>
-        </div>
-      </Alert>
+        {/if}
+      {/if}
     {/if}
   </main>
 

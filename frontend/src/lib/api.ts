@@ -6,6 +6,7 @@ import type {
   EscalaItem,
   PedidoItem,
   MovimentacaoItem,
+  MatchingMovimentacaoItem,
   CreatePedidoRequest,
   CreateMovimentacaoRequest,
   BatchCreatePedidosRequest,
@@ -109,6 +110,21 @@ export async function fetchMovimentacoes(credentials: StoredCredentials, filters
   })}`;
   
   return fetchJson<MovimentacaoItem[]>(url);
+}
+
+/**
+ * GET only the pending movements that the authenticated member can safely accept.
+ */
+export async function fetchMatchingMovimentacoes(
+  credentials: StoredCredentials,
+): Promise<ApiResponse<MatchingMovimentacaoItem[]>> {
+  const url = `${buildApiUrl(credentials.deployment_id)}${buildQueryString({
+    recurso: 'movimentacoes',
+    acao: 'matches',
+    token: credentials.access_token,
+  })}`;
+
+  return fetchJson<MatchingMovimentacaoItem[]>(url);
 }
 
 /**
@@ -250,6 +266,24 @@ export async function deleteMovimentacoes(
     acao: 'delete',
     rows,
     token: credentials.access_token,
+  });
+}
+
+/**
+ * Accept a matching member request. The echoed fields guard against stale sheet
+ * row numbers; the backend still rechecks eligibility and applies the swap.
+ */
+export async function acceptMatchingMovimentacao(
+  credentials: StoredCredentials,
+  movement: MatchingMovimentacaoItem,
+): Promise<ApiResponse> {
+  return postJson(credentials, {
+    recurso: 'movimentacao',
+    acao: 'accept',
+    row: movement.row,
+    Nome: movement.Nome,
+    Origem: movement.Origem,
+    Destino: movement.Destino,
   });
 }
 

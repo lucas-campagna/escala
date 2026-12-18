@@ -26,13 +26,17 @@ process. The frontend does not perform that conversion.
 - Show support users schedule dates and the number of assigned members without
   exposing member names.
 - Show members the schedule with names and let them submit a movement request.
+- Let members view requests that match their schedule and explicitly accept a
+  compatible same-gender swap.
 - Let support users submit event requests using the `Pedidos` data contract.
 - Connect to the user's own Apps Script deployment using their deployment ID and
   access token.
 
 ### Out of scope
 
-- Automatically approving requests or changing the `Escala` sheet.
+- Automatically accepting a movement request or changing `Escala` when a
+  request is submitted. An explicit acceptance by a compatible member applies
+  that swap.
 - Automatically turning a `Pedido` into a scheduled event.
 - Replacing Google Apps Script or Google Sheets as the backend.
 
@@ -54,7 +58,7 @@ The backend identifies the user from the `Access Token` in `Membros`. The
 | User | Schedule view | App actions |
 |---|---|---|
 | `Suporte = TRUE` | Event type, date, and assigned-member count; no names | Create, edit, or delete their own `Pedido` requests |
-| `Suporte = FALSE` | Event type, date, and member names | Create, edit, or delete their own `Movimentação` requests |
+| `Suporte = FALSE` | Event type, date, and member names | Create/cancel their own `Movimentação` requests; view matching requests and explicitly accept a compatible swap |
 
 The app routes to a view based on the authenticated profile/API response, not on
 credentials decoded from the invitation link alone. Hiding UI controls is not
@@ -205,24 +209,37 @@ also does not remove exposure from GET requests that still use `?token=`.
 
 ### 7.3 Member page
 
-- List schedule entries with event type, date, and member names.
+- Provide switchable views for all scheduled days, the member's own swap
+  requests, and incoming requests that match the member's schedule.
+- List schedule entries with event type, date, and member names in the schedule
+  view.
 - Provide a movement-request form using the member's own assignment as `Origem`
   and a selected `Destino`.
 - A schedule entry is identified by the composite key (`Tipo`, `Data`), not by
   date alone. Both `Origem` and `Destino` must carry both values.
-- At the API boundary, represent each as a structured schedule reference, for
-  example `{ "Tipo": "...", "Data": "YYYY-MM-DD" }`. The backend must preserve
-  both values when storing them in the existing `Origem` and `Destino` columns.
-- The current API accepts `Origem` and `Destino` as dates only; its request,
-  response, validation, and sheet serialization must be updated before the
-  member movement form is implemented.
+- `Movimentações.Origem` and `Movimentações.Destino` use the composite
+  `Tipo:YYYY-MM-DD` representation.
+- An incoming request is visible only when its destination exactly matches one
+  of the authenticated member's schedule entries, the member is not scheduled
+  on the request's origin date, the requester is not scheduled on the
+  destination date, and both members' registered sexes match the gender group
+  of their assigned slots.
+- The member may accept or ignore a matching request. Ignoring it leaves it
+  pending for other eligible members. Accepting it immediately exchanges the
+  two members in their source/destination slots and removes that request and
+  the requester's other destination options for the same origin.
+- The API must return only requests eligible for the authenticated member and
+  must revalidate eligibility under a mutation lock before applying an
+  acceptance.
 
 ### Requests and status display
 
 Every row in `Pedidos` and `Movimentações` is a pending request. Processed
 requests are reflected in `Escala` and should no longer remain in the pending
-request lists. Requests may be shown near the schedule with distinct text labels
-and colors; color must not be the only cue. No request-status column is needed.
+request lists. A movement remains pending until its owner cancels it, an admin
+processes it, or a matching member accepts it. Requests may be shown near the
+schedule with distinct text labels and colors; color must not be the only cue.
+No request-status column is needed.
 
 ## 8. Google Sheets data model
 
@@ -262,16 +279,17 @@ ambiguous.
   network/CORS/redirect failure is not proof of an invalid token.
 - Prove browser `fetch` from a GitHub Pages origin before relying on Bearer
   headers or JSON POSTs; `curl` does not test browser CORS behavior.
-- Enforce role permissions and record ownership in Apps Script. The current API
-  authenticates active tokens but does not yet consistently restrict CRUD or
-  row access by role/owner. Users may edit or delete only their own requests;
-  bind request ownership to the authenticated member rather than trusting
-  client-supplied names or sheet row numbers.
+- Enforce role permissions and record ownership in Apps Script. Users may edit
+  or delete only their own requests. A member may accept another member's
+  movement only through the dedicated eligibility-checked action; bind request
+  ownership to the authenticated member rather than trusting client-supplied
+  identities.
 - Use stable request IDs instead of treating sheet row numbers as durable
-  identifiers before relying on update/delete from the frontend.
-- Update the movement API to accept and return both `Tipo` and `Data` for
-  `Origem` and `Destino`; validate that `Origem` identifies an assignment
-  belonging to the authenticated member.
+  identifiers for update/delete. Member acceptance must also echo the displayed
+  request fields and fail closed if the row has changed.
+- Preserve both `Tipo` and `Data` in movement `Origem` and `Destino` references;
+  validate that `Origem` identifies an assignment belonging to the authenticated
+  requester.
 - The app uses the names already present in `Escala`; `Membros.Nome Completo` is
   not required by the frontend.
 
@@ -291,7 +309,15 @@ ambiguous.
 - Member users see the schedule names and can submit a movement request.
 - Movement requests identify both source and destination schedule entries by
   their `Tipo` and `Data`.
+- Members can switch between scheduled days, their own requests, and eligible
+  incoming requests. A matching request requires an exact destination-entry
+  match, no assignment for the receiving member on the source date or the
+  requester on the destination date, and same-gender slot compatibility.
+- Accepting an eligible request swaps the two assignments immediately and
+  clears the requester's other destination options for that origin; ignoring
+  leaves it pending.
 - Support users can submit a pedido with the `Recorrência` field.
-- Users can edit or delete only their own requests.
+- Users can edit or delete only their own requests; members can accept only
+  incoming requests that the server verifies are eligible for them.
 - Loading, empty, invalid-credential, network, and API-error states are
   understandable on a phone and accessible without relying on color alone.

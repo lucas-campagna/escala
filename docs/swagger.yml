@@ -34,7 +34,7 @@ paths:
         - Omit `recurso`: returns available endpoints metadata.
         - `recurso=pedidos`: returns only the authenticated support member's `Pedidos` rows (optional `requerente` filter can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
         - `recurso=escala`: requires valid member `Access Token`; returns `Escala` rows (optional `data` and `tipo` filters).
-        - `recurso=movimentacoes`: returns only the authenticated schedule member's `Movimentações` rows (optional filters can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row.
+        - `recurso=movimentacoes`: returns only the authenticated schedule member's `Movimentações` rows (optional filters can narrow, never widen, the result). `acao=get&row=<n>` reads a single owned row. `acao=matches` returns only other members' requests whose exact destination matches the current member's schedule, neither participant is double-scheduled by the swap, and both assignments pass gender checks.
         - Duplicate active `Usuarios.Nome` values fail closed for request resources because the existing sheets use the name as the owner key.
       parameters:
         - name: recurso
@@ -90,10 +90,10 @@ paths:
         - name: acao
           in: query
           required: false
-          description: Use `get` to read one owned request by its current sheet row.
+          description: Use `get` to read one owned request by its current sheet row, or `matches` to list only eligible incoming requests.
           schema:
             type: string
-            enum: [list, get]
+            enum: [list, get, matches]
         - name: row
           in: query
           required: false
@@ -124,6 +124,7 @@ paths:
                   - $ref: "#/components/schemas/PedidosListResponse"
                   - $ref: "#/components/schemas/EscalaListResponse"
                   - $ref: "#/components/schemas/MovimentacoesListResponse"
+                  - $ref: "#/components/schemas/MatchingMovimentacoesListResponse"
                   - $ref: "#/components/schemas/ErrorResponse"
               examples:
                 pedidos:
@@ -163,13 +164,28 @@ paths:
                       - Nome: Cláudia
                         Origem: "Culto Dominical Matutino:2027-01-03"
                         Destino: "Culto Dominical Matutino:2027-01-10"
+                matchingMovimentacoes:
+                  summary: Incoming movements eligible for the authenticated member
+                  value:
+                    status: 200
+                    ok: true
+                    recurso: movimentacoes
+                    acao: matches
+                    usuario: Bia
+                    count: 1
+                    data:
+                      - row: 12
+                        Nome: Ana
+                        Origem: "Culto Dominical Matutino:2027-01-03"
+                        Destino: "Culto Dominical Matutino:2027-01-10"
 
     post:
-      summary: Batch create or delete Pedido and Movimentação requests, or rotate an Access Token
+      summary: Create/delete requests, accept a matching movement request, or rotate an Access Token
       description: |
         Dispatches based on `recurso` in the JSON body (`pedido`/`pedidos`, `movimentacao`/`movimentacoes`, or `auth`).
-        Never modifies the `Escala` sheet directly.
+        Creating a movement does not change `Escala`. An explicit member acceptance rechecks the match under the request mutation lock and exchanges compatible schedule slots.
         Owner identity (`Requerente` for pedidos, `Nome` for movimentacoes) is derived from the authenticated member's `Usuarios.Nome` — client-supplied values are ignored.
+        Accepting a movement requires the current sheet row and the displayed `Nome`, `Origem`, and `Destino`; these expected values are only a stale-row guard and do not authorize the action.
         For browser calls, send the JSON text with `Content-Type: text/plain;charset=utf-8` to avoid an unsupported CORS preflight; the API parses the request body as JSON.
       requestBody:
         required: true
@@ -182,6 +198,7 @@ paths:
                 - $ref: "#/components/schemas/DeleteRowsRequest"
                 - $ref: "#/components/schemas/CreateMovimentacaoRequest"
                 - $ref: "#/components/schemas/BatchCreateMovimentacoesRequest"
+                - $ref: "#/components/schemas/AcceptMatchingMovimentacaoRequest"
                 - $ref: "#/components/schemas/RotateAccessTokenRequest"
             examples:
               criarPedido:
@@ -210,6 +227,16 @@ paths:
                   acao: delete
                   token: "tok_claudia_123"
                   rows: [12, 11]
+              aceitarMovimentacaoCompativel:
+                summary: Accept a movement request matched to the authenticated member
+                value:
+                  recurso: movimentacao
+                  acao: accept
+                  token: "tok_bia_123"
+                  row: 12
+                  Nome: Cláudia
+                  Origem: "Culto Dominical Matutino:2027-01-03"
+                  Destino: "Culto Dominical Matutino:2027-01-10"
               criarMovimentacao:
                 summary: Create a schedule movement request (Type 2)
                 value:
@@ -232,6 +259,7 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/CreatePedidoResponse"
                   - $ref: "#/components/schemas/CreateMovimentacaoResponse"
+                  - $ref: "#/components/schemas/AcceptMatchingMovimentacaoResponse"
                   - $ref: "#/components/schemas/BatchMutationResponse"
                   - $ref: "#/components/schemas/RotateAccessTokenResponse"
                   - $ref: "#/components/schemas/ErrorResponse"
@@ -577,6 +605,37 @@ components:
             type: integer
             minimum: 2
 
+    AcceptMatchingMovimentacaoRequest:
+      type: object
+      required: [recurso, acao, row, Nome, Origem, Destino]
+      properties:
+        recurso:
+          type: string
+          enum: [movimentacao, movimentacoes]
+          example: movimentacao
+        acao:
+          type: string
+          enum: [accept]
+          example: accept
+        token:
+          type: string
+          description: Access Token of the member accepting the request.
+        row:
+          type: integer
+          minimum: 2
+          description: Current row returned by `acao=matches`; the server rechecks the request contents and eligibility.
+        Nome:
+          type: string
+          description: Expected requester name echoed from the matching request; used only to detect stale row references.
+        Origem:
+          type: string
+          description: Expected source reference echoed from the matching request.
+          example: "Culto Dominical Matutino:2027-01-03"
+        Destino:
+          type: string
+          description: Expected destination reference echoed from the matching request.
+          example: "Culto Dominical Matutino:2027-01-10"
+
     PedidoItemInput:
       type: object
       required: [Data, Evento, Recorrência, Tamanho]
@@ -616,6 +675,33 @@ components:
           items:
             $ref: "#/components/schemas/MovimentacaoItem"
 
+    MatchingMovimentacoesListResponse:
+      type: object
+      required: [status, ok, recurso, acao, usuario, count, data]
+      properties:
+        status:
+          type: integer
+          example: 200
+        ok:
+          type: boolean
+          example: true
+        recurso:
+          type: string
+          example: movimentacoes
+        acao:
+          type: string
+          enum: [matches]
+        usuario:
+          type: string
+          example: Bia
+        count:
+          type: integer
+          example: 1
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/MovimentacaoItem"
+
     CreateMovimentacaoResponse:
       type: object
       required: [status, ok, recurso, message, solicitadoPor, item]
@@ -637,6 +723,45 @@ components:
           example: Cláudia
         item:
           $ref: "#/components/schemas/MovimentacaoItem"
+
+    AcceptMatchingMovimentacaoResponse:
+      type: object
+      required: [status, ok, recurso, acao, message, deletedRows, applied]
+      properties:
+        status:
+          type: integer
+          example: 200
+        ok:
+          type: boolean
+          example: true
+        recurso:
+          type: string
+          example: movimentacoes
+        acao:
+          type: string
+          example: accept
+        message:
+          type: string
+          example: Troca aceita e aplicada à escala.
+        deletedRows:
+          type: array
+          items:
+            type: integer
+        applied:
+          type: object
+          properties:
+            solicitante:
+              type: string
+            aceitoPor:
+              type: string
+            origem:
+              type: string
+            destino:
+              type: string
+            origemSlot:
+              type: string
+            destinoSlot:
+              type: string
 
     RotateAccessTokenRequest:
       type: object

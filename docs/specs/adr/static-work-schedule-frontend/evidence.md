@@ -4,7 +4,8 @@ Sections are marked **[PO]** or **[Specialist]**.
 
 ## Acceptance evidence [PO]
 
-No implementation evidence collected yet. Each AC needs proof before release.
+Automated backend and production-build checks have been run for this feature.
+Browser and deployed-API evidence is still required before release.
 
 - [ ] AC-1: Screenshot/manual check of public landing and contact link
 - [ ] AC-2: Browser test with invitation URL; verify query removal and localStorage
@@ -19,24 +20,25 @@ No implementation evidence collected yet. Each AC needs proof before release.
   `Tipo:YYYY-MM-DD` for `Origem`/`Destino`
 - [ ] AC-9: Token resolves `Membros.Nome`; cross-user update/delete attempts
   are denied by Apps Script
-- [ ] AC-10: Each user sees only their pending rows; manual processing moves the
-  result to `Escala` and clears the pending queue
+- [ ] AC-10: Users see their own pending rows plus only eligible incoming
+  movements; accepted requests update `Escala` and leave the pending queue
 - [ ] AC-11: Mobile/desktop screenshots and GitHub Pages static build check
 - [ ] AC-12: Standard browser-origin GET/POST smoke test against deployed Apps
   Script; CORS is assumed and no proxy is added
+- [ ] AC-13: Verify view switching and that matching results exclude unrelated,
+  double-scheduled, and cross-gender requests
+- [ ] AC-14: Verify acceptance swaps assignments, clears same-origin options,
+  and fails safely for stale or no-longer-eligible requests
 
 ## Automated checks [Specialist]
 
-_Select applicable checks after the frontend scaffold and API contract are
-confirmed._
-
-- [ ] Unit tests for invitation parsing, rotation cadence, role projection, and
-  composite-reference validation.
-- [ ] API contract tests for `Recorrência`, token rotation, movement references,
-  and owner-scoped mutations.
-- [ ] Regression test for failed GET (must not rotate) and lost rotation
-  response.
-- [ ] Static build and lint/type checks for the chosen Svelte toolchain.
+- [x] `node --test tests/*.test.js` — 20 tests passed, including matching,
+  acceptance, stale-row, role, and ownership cases.
+- [x] `npm run build -- --outDir /tmp/escala-validation-dist-deployment
+  --emptyOutDir` — production build passed with existing Svelte warnings.
+- [ ] `npm run check` — still fails on 32 diagnostics in existing UI, support,
+  and admin components; no diagnostics were reported in the changed member
+  view or store files.
 
 ## Manual review [PO]
 
